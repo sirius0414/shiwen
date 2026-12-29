@@ -1,0 +1,368 @@
+#!/usr/bin/python3 -I
+"""Bootstrap a trusted HTTPS gateway using an already reachable, pinned SSH relay."""
+
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+import os
+import re
+import runpy
+import shlex
+import signal
+import subprocess
+import sys
+import tempfile
+from http.client import HTTPException
+from pathlib import Path
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parent
+SITE_TOOL = ROOT / "nginx_site.py"
+SITE = Path("/etc/nginx/conf.d/shiwen.conf")
+SETTINGS = ROOT / "relay.json"
+STATE = ROOT / ".forward.json"
+NGINX = Path("/etc/nginx")
+PORT = 18765
+CHANGED = 20
+SSH = "/usr/bin/ssh"
+LOOPBACK = "127.0.0.1"
+HELP = """拾问网关 · Shiwen gateway
+  ./start           引导设密并启动 HTTPS · Set up and start HTTPS
+  ./start check     仅检查环境 · Check prerequisites
+  ./start status    检查访问状态 · Verify HTTPS
+  ./start stop      停用站点并恢复本机模式 · Disable the site and restore local mode
+设置码只在交互提示中输入。 Enter setup codes at the hidden prompt only."""
+
+
+class Stop(Exception):
+    pass
+
+
+def require(ok: bool, message: str) -> None:
+    if not ok:
+        raise Stop(message)
+
+
+def capture(argv: list[str], *, timeout: int = 10) -> str:
+    proc = subprocess.run(
+        argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, check=False
+    )
+    require(proc.returncode == 0, "环境检查失败。 Prerequisite check failed.")
+    return proc.stdout.decode("utf-8", "replace")
+
+
+def relay() -> dict:
+    for item in (ROOT, SETTINGS, SITE_TOOL):
+        info = item.lstat()
+        require(
+            not item.is_symlink() and info.st_uid == os.getuid() and not info.st_mode & 0o077,
+            "请检查网关目录与文件权限。 Check the private gateway directory and file modes.",
+        )
+    cfg = json.loads(SETTINGS.read_bytes())
+    require(
+        isinstance(cfg, dict)
+        and type(cfg.get("port")) is int
+        and 0 < cfg["port"] < 65536
+        and re.fullmatch(
+            r"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}", cfg.get("host_key", "")
+        )
+        and re.fullmatch(r"[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*", cfg.get("folder", ""))
+        and re.fullmatch(r"[a-f0-9]{64}", cfg.get("helper_hash", ""))
+        and hashlib.sha256(SITE_TOOL.read_bytes()).hexdigest() == cfg.get("site_hash"),
+        "网关包或中转设置不匹配。 Gateway or relay settings mismatch.",
+    )
+    return cfg
+
+
+def discover() -> tuple[str, str, str]:
+    # Read only public routing directives, never the private key or a complete config dump.
+    candidates = set()
+    files = [
+        NGINX / "nginx.conf",
+        *(NGINX / "conf.d").glob("*.conf"),
+        *(NGINX / "sites-enabled").glob("*"),
+    ]
+    for path in files:
+        if path == SITE or not path.is_file() or not os.access(path, os.R_OK):
+            continue
+        meta = capture(
+            [
+                "awk",
+                '$1=="server_name" || $1=="ssl_certificate" || $1=="ssl_certificate_key" {print}',
+                str(path),
+            ]
+        )
+        fields: dict[str, set[str]] = {}
+        for line in meta.splitlines():
+            directive = line.partition(";")[0].split()
+            if len(directive) > 1:
+                fields.setdefault(directive[0], set()).update(x.strip("'\"") for x in directive[1:])
+        names = {
+            x
+            for x in fields.get("server_name", set())
+            if re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", x)
+        }
+        certs = fields.get("ssl_certificate", set())
+        keys = fields.get("ssl_certificate_key", set())
+        if len(names) == len(certs) == len(keys) == 1:
+            candidates.add((next(iter(names)), next(iter(certs)), next(iter(keys))))
+    require(len(candidates) == 1, "未找到唯一的 HTTPS 配置，请使用手动模式。 Ambiguous TLS settings.")
+    return candidates.pop()
+
+
+def listeners(port: int, *, owners: bool = False) -> list[str]:
+    return capture(["ss", "-H", "-ltnp" if owners else "-ltn", f"sport = :{port}"]).splitlines()
+
+
+def identity(pid: int) -> str:
+    proc = Path("/proc") / str(pid)
+    require(
+        proc.stat().st_uid == os.getuid() and (proc / "comm").read_text().strip() == "ssh",
+        "转发进程不匹配。 Unexpected forwarding process.",
+    )
+    return (proc / "stat").read_text().rsplit(")", 1)[-1].split()[19]
+
+
+def active_pid() -> int | None:
+    lines = listeners(PORT, owners=True)
+    if not lines:
+        return None
+    require(
+        STATE.is_file() and not STATE.is_symlink() and len(lines) == 1,
+        "转发端口已被占用。 Forwarding port in use.",
+    )
+    record = json.loads(STATE.read_bytes())
+    pid = record["pid"]
+    require(
+        type(pid) is int
+        and pid > 1
+        and lines[0].split()[3] == f"{LOOPBACK}:{PORT}"
+        and f"pid={pid}," in lines[0]
+        and identity(pid) == record["start"],
+        "端口未由本脚本管理。 Unmanaged listener.",
+    )
+    return pid
+
+
+def stop_forward(pid: int) -> None:
+    fd = os.pidfd_open(pid)
+    try:
+        require(active_pid() == pid, "转发进程已变化。 Tunnel changed.")
+        signal.pidfd_send_signal(fd, signal.SIGTERM)
+        STATE.unlink(missing_ok=True)
+    finally:
+        os.close(fd)
+
+
+def ssh_base(cfg: dict, directory: Path, login: str) -> list[str]:
+    require(
+        re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_.-]{0,63}", login) is not None,
+        "请输入 NAS 登录用户名。 Enter a valid NAS login name.",
+    )
+    known = directory / "hosts"
+    known.write_text("shiwen-nas " + cfg["host_key"] + "\n", encoding="ascii")
+    options = [
+        "HostKeyAlias=shiwen-nas",
+        "StrictHostKeyChecking=yes",
+        "HostKeyAlgorithms=ssh-ed25519",
+        "GlobalKnownHostsFile=/dev/null",
+        "UserKnownHostsFile=" + str(known),
+        "UpdateHostKeys=no",
+        "ExitOnForwardFailure=yes",
+        "ForwardAgent=no",
+        "ForwardX11=no",
+        "PermitLocalCommand=no",
+        "GatewayPorts=no",
+        "ConnectTimeout=10",
+        "ServerAliveInterval=30",
+        "ServerAliveCountMax=3",
+        "NumberOfPasswordPrompts=2",
+        "ControlPersist=no",
+    ]
+    return [
+        SSH,
+        "-F",
+        "/dev/null",
+        "-S",
+        str(directory / "ctl"),
+        "-p",
+        str(cfg["port"]),
+        "-l",
+        login,
+        *[item for option in options for item in ("-o", option)],
+    ]
+
+
+class Connection:
+    def __init__(self, cfg: dict, directory: Path, login: str):
+        self.cfg = cfg
+        self.directory = directory
+        self.argv = ssh_base(cfg, directory, login)
+        self.keep = False
+
+    def invoke(self, *flags: str, command: str | None = None, **kwargs):
+        return subprocess.run(
+            [*self.argv, *flags, LOOPBACK, *([command] if command else [])], check=False, **kwargs
+        )
+
+    def connect(self) -> None:
+        result = self.invoke("-M", "-N", "-f")
+        require(
+            result.returncode == 0,
+            "NAS 登录失败。请核对 NAS 账号、SSH 登录权限和中转。 NAS SSH sign-in failed.",
+        )
+        check = self.invoke("-O", "check", capture_output=True, timeout=5)
+        pid = re.search(rb"pid=(\d+)", check.stderr)
+        require(check.returncode == 0 and pid is not None, "SSH 连接未就绪。 SSH not ready.")
+        self.pid = int(pid[1])
+
+    def switch(self, action: str, host: str) -> bool:
+        arguments = shlex.join(["python3", "-I", "-B", "gateway_local.py", action, host])
+        command = (
+            'cd "$HOME/' + self.cfg["folder"] + '" && '
+            "printf '%s  gateway_local.py\\n' "
+            + self.cfg["helper_hash"]
+            + " | sha256sum -c - >/dev/null && exec "
+            + arguments
+        )
+        result = self.invoke("-tt", "-o", "ProxyCommand=/bin/false", command=command)
+        require(result.returncode in (0, CHANGED), "NAS 配置未完成。 NAS setup incomplete.")
+        return result.returncode == CHANGED
+
+    def forward(self) -> None:
+        mapped = f"{LOOPBACK}:{PORT}:{LOOPBACK}:8765"
+        proc = self.invoke("-O", "forward", "-L", mapped, timeout=10)
+        require(proc.returncode == 0, "SSH 转发失败。 SSH port forwarding failed.")
+        with tempfile.NamedTemporaryFile(mode="w", dir=ROOT, delete=False) as file:
+            json.dump({"pid": self.pid, "start": identity(self.pid)}, file)
+        os.replace(file.name, STATE)
+        require(active_pid() == self.pid, "本地转发验证失败。 Loopback forwarding check failed.")
+
+    def close(self) -> None:
+        if self.keep:
+            # Leave only the listener. The admin login socket must not outlive this wizard.
+            (self.directory / "ctl").unlink(missing_ok=True)
+        elif (self.directory / "ctl").exists():
+            self.invoke("-O", "exit", capture_output=True, timeout=5)
+
+
+def change_site(action: str, host: str, chain: str, key: str) -> None:
+    paths = [chain, key] if action == "install" else []
+    result = subprocess.run(
+        ["sudo", "python3", "-I", "-B", str(SITE_TOOL), action, host, *paths], check=False
+    )
+    require(result.returncode == 0, "网关配置未完成。 Gateway configuration incomplete.")
+
+
+def verify_site(site, host: str) -> None:
+    site.probe(host, tls=True)
+    print(f"拾问已就绪 · Shiwen is ready   https://{host}/")
+
+
+def plan(site, action: str, cfg: dict) -> None:
+    host, chain, key = discover()
+    target = site.upstream(host)
+    expected = site.render(host, chain, key)
+    pid = active_pid()
+    exists = SITE.exists() or SITE.is_symlink()
+    if exists:
+        require(SITE.is_file() and not SITE.is_symlink(), "站点路径异常。 Unexpected site path.")
+        if os.access(SITE, os.R_OK):
+            require(site.managed(host) == expected, "原站点不匹配。 Existing site differs.")
+    if action == "status" or (action == "start" and exists and pid):
+        require(bool(exists and pid), "尚未启动。 Gateway not running.")
+        verify_site(site, host)
+        return
+    if action != "stop" and not exists:
+        require(not listeners(443), "443 已占用，未改动原站点。 Port 443 already in use.")
+    relay_rows = listeners(cfg["port"])
+    require(
+        len(relay_rows) == 1 and relay_rows[0].split()[3:4] == [f"{LOOPBACK}:{cfg['port']}"],
+        "未找到 NAS 的本机 SSH 中转。 NAS loopback SSH relay unavailable.",
+    )
+    print(f"HTTPS 入口 · HTTPS site   https://{host}/", flush=True)
+    if action == "check":
+        print("预检通过。未改动服务。 Preflight passed. No changes made.")
+        return
+    require(
+        sys.stdin.isatty() and sys.stdout.isatty(), "请在交互终端执行。 Interactive terminal required."
+    )
+    if action == "start" and not exists:
+        print("将复用上面的地址和证书。该地址其他端口的服务也可能收到登录 Cookie。")
+        print("Other services on this host can receive session cookies, even on different ports.")
+        consent = input("仅当这些服务均可信且允许启用 HTTPS 时输入 yes · Type yes to enable HTTPS  ")
+        require(consent.strip() == "yes", "已取消。 Cancelled.")
+    print("阿里云 sudo 验证 · Gateway sudo authentication", flush=True)
+    require(
+        subprocess.run(["sudo", "-v"], check=False).returncode == 0, "sudo 验证失败。 sudo required."
+    )
+    require(
+        subprocess.run(["sudo", "/usr/sbin/nginx", "-t", "-q"], check=False).returncode == 0,
+        "现有 Nginx 配置校验失败。 Existing Nginx configuration invalid.",
+    )
+    if exists:
+        verified = capture(["sudo", "-n", "sha256sum", str(SITE)]).split()
+        require(
+            bool(verified) and verified[0] == hashlib.sha256(expected).hexdigest(),
+            "原站点不匹配。 Existing site differs.",
+        )
+    login = input("NAS 的 SSH 用户名 · NAS SSH username  ").strip()
+    with tempfile.TemporaryDirectory(prefix="sw-", dir="/tmp") as tmp:
+        conn = Connection(cfg, Path(tmp), login)
+        try:
+            conn.connect()
+            if action == "stop":
+                if exists:
+                    change_site("disable", host, chain, key)
+                conn.switch("local", target)
+                if pid:
+                    stop_forward(pid)
+                print("已停用网关并恢复本机访问。 Local access restored.")
+                return
+            changed = conn.switch("enable", target)
+            try:
+                if not pid:
+                    conn.forward()
+                site.probe(host)
+                change_site("install", host, chain, key)
+                if not pid:
+                    conn.keep = True
+            except BaseException:
+                if changed:
+                    print("正在恢复 NAS 本机访问。 Restoring local access.", file=sys.stderr)
+                    conn.switch("local", target)
+                raise
+            verify_site(site, host)
+        finally:
+            conn.close()
+
+
+def main(args: list[str]) -> None:
+    if args in (["-h"], ["--help"]):
+        print(HELP)
+        return
+    require(args in ([], ["check"], ["status"], ["stop"]), HELP)
+    require(os.getuid() != 0, "使用普通账户启动，按提示验证 sudo。 Run as a regular user.")
+    cfg = relay()
+    site = SimpleNamespace(**runpy.run_path(str(SITE_TOOL)))
+    with Path(__file__).open("rb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            plan(site, args[0] if args else "start", cfg)
+        except site.Invalid as exc:
+            raise Stop(str(exc)) from None
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
+    try:
+        main(sys.argv[1:])
+    except Stop as exc:
+        sys.exit(str(exc))
+    except (KeyboardInterrupt, EOFError):
+        sys.exit("已中断，请检查状态。 Interrupted. Check status.")
+    except (KeyError, TypeError, ValueError, OSError, HTTPException, subprocess.SubprocessError):
+        sys.exit("未完成，请检查 SSH、Nginx 和证书。 Check SSH, Nginx and TLS settings.")

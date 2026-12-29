@@ -1,0 +1,19 @@
+{
+  "cpython-3.14.11-darwin-aarch64-none": {
+    "name": "cpython",
+    "arch": {
+      "family": "aarch64",
+      "variant": null
+    },
+    "os": "darwin",
+    "libc": "none",
+    "major": 3,
+    "minor": 14,
+    "patch": 11,
+    "prerelease": "",
+    "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.14.11%2B20261215-aarch64-apple-darwin-install_only_stripped.tar.gz",
+    "sha256": "31560ea435133f1f81691492e56a84471e618ce242a835eb87e24c79c57c993c",
+    "variant": null,
+    "build": "20261215"
+  }
+}
