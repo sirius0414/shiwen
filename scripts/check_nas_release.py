@@ -132,7 +132,7 @@ def docker(*args):
     return run(Path.cwd(), *ENGINE, *args)
 
 
-def terminal(folder, args, *, prompts=(), phrase=b""):
+def terminal(folder, args, *, prompts=(), phrase=b"", reject=False):
     """Feed only a fresh in-memory passphrase after each hidden-input prompt."""
     import pty
 
@@ -164,7 +164,9 @@ def terminal(folder, args, *, prompts=(), phrase=b""):
                         cursor = pos + len(prompts[0])
                         prompts = prompts[1:]
                         require(phrase and os.write(master, phrase + b"\n") == len(phrase) + 1)
-                require(proc.wait(timeout=10) == 0 and not prompts, "Interactive command failed")
+                require(
+                    (proc.wait(timeout=10) != 0) == reject and not prompts, "Interactive command failed"
+                )
                 require(not phrase or phrase not in output, "Terminal unexpectedly echoed input")
             finally:
                 if proc.poll() is None:
@@ -379,7 +381,7 @@ def backup_and_restore(folder, scratch, image):
         phrase=phrase,
     )
     require(b"In-memory restore and integrity checks passed." in output and b"Restored." in output)
-    return name, digest
+    return name, digest, phrase
 
 
 def active(folder, release, session=None, *, seen=1):
@@ -429,7 +431,7 @@ def exercise(scratch):
     session = cookie, token, batch, exercise_learning(cookie)
     verify_learning(cookie, session[3])
     stage("Create and export a protected backup")
-    name, digest = backup_and_restore(previous, scratch, original[1])
+    name, digest, phrase = backup_and_restore(previous, scratch, original[1])
 
     stage("Check the candidate and prove a bad backup digest cannot stop the server")
     report = run(target, SERVICE, "update-check")
@@ -439,16 +441,23 @@ def exercise(scratch):
     require(b"Backup digest mismatch." in output)
     require(active(previous, before, session) == original)
 
-    stage("Update and verify service and device access")
+    stage("Reject an incorrect backup passphrase before stopping the active server")
     switch = (SERVICE, "update", before, name, digest)
-    run(target, *switch)
+    refusal = terminal(
+        target, switch, prompts=(PROMPT,), phrase=secrets.token_urlsafe(32).encode(), reject=True
+    )
+    require(b"Restore check failed. Service unchanged." in refusal)
+    require(active(previous, before, session) == original)
+
+    stage("Update and verify service and device access")
+    terminal(target, switch, prompts=(PROMPT,), phrase=phrase)
     candidate = active(target, after, session, seen=2)
     require(candidate[0] != original[0] and candidate[1] != original[1])
     stage("Undo and verify the original container")
     run(target, SERVICE, "undo-update")
     require(active(previous, before, session)[:2] == original[:2])
     stage("Update again")
-    run(target, *switch)
+    terminal(target, switch, prompts=(PROMPT,), phrase=phrase)
     candidate = active(target, after, session, seen=2)
     stage("Finalize and verify the release marker")
     run(target, SERVICE, "finalize-update")

@@ -24,7 +24,7 @@ usage() {
   ./deploy.sh start | stop          启动或停止 · Start or stop
   ./deploy.sh backup                加密备份 · Encrypted backup
   ./deploy.sh update-check          预检同结构更新 · Preflight a compatible update
-  ./deploy.sh update CURRENT BACKUP SHA256   核验备份后换版 · Check backup and update
+  ./deploy.sh update CURRENT BACKUP SHA256   交互式恢复检查与换版 · Test recovery and update in a TTY
   ./deploy.sh undo-update           恢复旧程序 · Restore the previous program
   ./deploy.sh finalize-update       确认并移除旧容器 · Finalize and remove the stopped container
   ./deploy.sh proxy DOMAIN          切换到 HTTPS 反代 · Require a trusted TLS proxy

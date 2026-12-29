@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -298,6 +299,46 @@ def validate_backup(cid, filename, digest):
     )
 
 
+def rehearse(image_id, filename):
+    """Restore in memory with the candidate before any service interruption."""
+    check(
+        sys.stdin.isatty() and sys.stdout.isatty(),
+        "恢复检查需要交互终端。 Interactive terminal required for restore verification.",
+    )
+    language = "zh-CN" if os.environ.get("LANG", "").lower().startswith("zh") else "en"
+    print("请在本机输入备份密语以测试恢复。 Enter the backup passphrase to test recovery.", flush=True)
+    result = subprocess.run(
+        [
+            *ENGINE,
+            "run",
+            "--rm",
+            "-it",
+            "--network",
+            "none",
+            "--read-only",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "--tmpfs",
+            "/tmp:rw,nosuid,nodev,noexec,size=128m",
+            "--mount",
+            f"type=volume,src={VOLUME},dst={MOUNT},readonly,volume-nocopy",
+            "--entrypoint",
+            "/opt/shiwen/shiwen",
+            image_id,
+            "backup",
+            "--lang",
+            language,
+            "verify",
+            "/state/private/" + filename,
+        ],
+        check=False,
+        timeout=3600,
+    )
+    check(result.returncode == 0, "恢复检查失败，原服务未停。 Restore check failed. Service unchanged.")
+
+
 def stage(prior, image_id, release):
     return docker(
         "create",
@@ -395,6 +436,9 @@ def switch(release, image_id, expected, filename, digest):
     check(prior.release == expected and prior.release != release)
     check(owned(image(image_id)["Labels"]) == release)
     compatible(prior.image, image_id)
+    validate_backup(prior.cid, filename, digest)
+    rehearse(image_id, filename)
+    # The interactive restore may have taken time. Require the same file and service again.
     validate_backup(prior.cid, filename, digest)
     check(single() == prior)
     staged = stage(prior, image_id, release)

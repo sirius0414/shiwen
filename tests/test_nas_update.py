@@ -220,6 +220,13 @@ def context(monkeypatch):
     m = SimpleNamespace(**runpy.run_path(str(HERE / "update.py")))
     engine = Engine(m)
     monkeypatch.setitem(m.snapshot.__globals__, "docker", engine)
+
+    def restore(image, name):
+        assert image == J and name == BACKUP
+        assert engine.names == {m.ACTIVE: OLD} and engine.active[OLD] == "running"
+        engine.fail("restore")
+
+    monkeypatch.setitem(m.snapshot.__globals__, "rehearse", restore)
     return m, engine
 
 
@@ -281,7 +288,8 @@ def test_unknown_installation_is_not_replaced(context, issue):
 
 
 @pytest.mark.parametrize(
-    "case", ["version", "schema", "marker", "backup", "checksum", "path", "occupied", "create"]
+    "case",
+    ["version", "schema", "marker", "backup", "restore", "checksum", "path", "occupied", "create"],
 )
 def test_refusal_precedes_stop(context, case):
     m, e = context
@@ -297,6 +305,48 @@ def test_refusal_precedes_stop(context, case):
             A if case == "checksum" else DIGEST,
         )
     assert e.names == {m.ACTIVE: OLD} and e.active[OLD] == "running" and e.operations == []
+
+
+def test_recheck_export_after_interactive_restore(context, monkeypatch):
+    m, e = context
+
+    def change(*_args):
+        e.armed = "backup"
+
+    monkeypatch.setitem(m.snapshot.__globals__, "rehearse", change)
+    with pytest.raises(m.Failed, match="backup"):
+        activate(m)
+    assert e.active[OLD] == "running" and not e.operations
+
+
+def test_recovery_check_is_interactive_and_read_only(context, monkeypatch):
+    m, _ = context
+    calls = []
+
+    def probe(args, **opts):
+        calls.append(args)
+        assert opts == {"check": False, "timeout": 3600}
+        return SimpleNamespace(returncode=1)
+
+    monkeypatch.setattr(subprocess, "run", probe)
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: False))
+    with pytest.raises(m.Failed, match="terminal"):
+        m.rehearse(J, BACKUP)
+    assert not calls
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(
+        sys, "stdout", SimpleNamespace(isatty=lambda: True, write=lambda _: None, flush=lambda: None)
+    )
+    with pytest.raises(m.Failed, match="Restore check failed"):
+        m.rehearse(J, BACKUP)
+    (cmd,) = calls
+    assert "--read-only" in cmd and cmd[cmd.index("--network") + 1] == "none"
+    assert (
+        cmd[cmd.index("--mount") + 1]
+        == "type=volume,src=shiwen-library,dst=/state,readonly,volume-nocopy"
+    )
+    assert cmd[cmd.index("--entrypoint") + 1 :][:3] == ["/opt/shiwen/shiwen", J, "backup"]
+    assert cmd[-2:] == ["verify", "/state/private/" + BACKUP]
 
 
 @pytest.mark.parametrize(

@@ -61,7 +61,9 @@ sudo ./deploy.sh backup
 
 Preflight builds and self-tests the candidate without stopping the active service. It checks the managed container and volume, requires a healthy current service and compares SQL files and storage initialization code in both images. It rejects storage changes. Review release notes for application-level compatibility. Plan separate migrations for changes to the data format.
 
-Export the encrypted file using the instructions printed by backup. Keep the original file in the volume. On a protected second device, verify the exported copy with `./shiwen backup verify FILE` from the current server release, then compute `sha256sum FILE` on that device. Use the full active release ID for CURRENT, the original basename for BACKUP and the exported copy's lowercase SHA-256 for SHA256. The script checks the local file's type, permissions, header, age (at most 24 hours) and digest. Only the operator can confirm secure off-host storage and successful decryption.
+Export the encrypted file using the instructions printed by backup. Keep the original file in the volume. On a protected second device, verify the exported copy with `./shiwen backup verify FILE` from the current server release, then compute `sha256sum FILE` on that device. Use the full active release ID for CURRENT, the original basename for BACKUP and the exported copy's lowercase SHA-256 for SHA256. The script checks the local file's type, permissions, header, age (at most 24 hours) and digest.
+
+Run the update in an interactive terminal. When prompted, enter the backup passphrase locally. Keep it out of commands, environment variables and logs. While the existing service stays online, the candidate tests a real restore in memory with networking disabled and a read-only volume. Allow enough free memory for a restored library. If verification fails, the script stops before switching. The operator is responsible for keeping the encrypted off-host copy.
 
 ~~~sh
 sudo ./deploy.sh update CURRENT BACKUP SHA256
