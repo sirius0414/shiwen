@@ -251,10 +251,13 @@ def read_turn(
         if user:
             parent = item_id
         sent, precision = _timestamp(entry, turn, user)
-        if not user and sent is None:
+        if sent is None:
+            # An overlapping turn does not prove that an undated prompt is in the grant.
+            if user:
+                parent = None
             gap = True
             continue
-        if sent is not None and not start <= sent < stop:
+        if not start <= sent < stop:
             continue
         safe = redact(text)
         if not safe.strip() or len(safe) > 500_000:
@@ -263,7 +266,6 @@ def read_turn(
                 parent = None
             continue
         preview = preview or not complete
-        gap = gap or sent is None
         result.append(
             Incoming(
                 thread_id=thread_id,

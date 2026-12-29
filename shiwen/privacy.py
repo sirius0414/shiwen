@@ -107,11 +107,9 @@ _TOKEN = re.compile(
     r"|\beyJ[A-Za-z0-9_-]++\.[A-Za-z0-9_-]++\.[A-Za-z0-9_-]++",
     _FLAGS,
 )
-_URL = re.compile(
-    r"""\b(?:https?|wss?|ftp|sftp|ssh|postgres(?:ql)?|mysql|redis|mongodb)"""
-    r"""(?:\+[a-z0-9_-]{1,32})?://[^\s<>"'，。；]++""",
-    _FLAGS,
-)
+# Desktop deep links can carry private document identifiers and grants. Match
+# the scheme once, including driver suffixes used in database connection URLs.
+_URL = re.compile(r"""\b[a-z][a-z0-9+._-]{0,63}+://[^\s<>"'，。；]++""", _FLAGS)
 # Check each contiguous local-part run once, including in long source listings.
 _EMAIL = re.compile(r"(?<![a-z0-9._%+-])[a-z0-9._%+-]++@[a-z0-9-]++(?:\.[a-z0-9-]++)++", _FLAGS)
 _PATH = re.compile(r"(?:\b[a-z]:[\\/]|/(?:Users|home|private|root)/)[^ \t\r\n,，;；]++", _FLAGS)

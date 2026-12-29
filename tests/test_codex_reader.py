@@ -228,6 +228,15 @@ def test_late_reply_keeps_reference_to_previous_window(history):
     assert [(m.role, m.sent_at, m.parent_id) for m in after] == [("assistant", T1, "q-dawn")]
 
 
+def test_missing_prompt_clock_is_not_a_date_grant(history):
+    history.add("undated")
+    history.turns["undated"][0]["startedAt"] = None
+    history.entries["undated", "turn-undated"][0]["startedAtMs"] = None
+    pages = history.scan()
+    assert not flatten(pages)
+    assert any(page.status == "partial" for page in pages)
+
+
 def test_missing_item_time_marks_cross_date_ambiguity(history):
     history.add("dawn")
     for value in history.entries["dawn", "turn-dawn"]:
@@ -827,6 +836,52 @@ def enable_groups(history):
 
     history.batch = batch
     return groups
+
+
+@pytest.mark.parametrize("grouped", [True, False])
+def test_sparse_origins_do_not_block_personal_threads_or_expose_generated_turns(history, grouped):
+    if grouped:
+        enable_groups(history)
+    for origin in ("automation", "agent_created_thread", "user"):
+        history.add(origin, threadSource=None)
+        history.metadata[origin] = {"threadSource": origin}
+    history.add("visible")
+    history.add("explicit", threadSource="agent_created_thread")
+    pages = history.scan()
+    assert all(page.status == "success" for page in pages)
+    assert {message.thread_id for message in flatten(pages)} == {"visible", "user"}
+    for method in ("thread/turns/list", "thread/items/list"):
+        assert {params["threadId"] for params in history.requested(method)} == {"visible", "user"}
+    assert all(params["threadId"] != "explicit" for params in history.requested("thread/read"))
+
+
+@pytest.mark.parametrize("origin", [None, "unclassified"])
+def test_unknown_metadata_cannot_prove_coverage_or_open_a_body(history, origin):
+    history.add("opaque", threadSource=None)
+    history.metadata["opaque"] = {"threadSource": origin}
+    history.add("visible")
+    enable_groups(history)
+    pages = history.scan()
+    assert pages[-1].status == "partial"
+    assert {message.thread_id for message in flatten(pages)} == {"visible"}
+    assert {p["threadId"] for p in history.requested("thread/turns/list")} == {"visible"}
+
+
+def test_sparse_origin_rechecked_before_body(history):
+    history.add("root", threadSource=None)
+    history.metadata["root"] = {"threadSource": "user"}
+    original = history.call
+
+    def lose_origin(method, params, **kwargs):
+        reply = original(method, params, **kwargs)
+        if method == "thread/read":
+            history.metadata["root"] = {"threadSource": None}
+        return reply
+
+    history.call = lose_origin
+    assert history.scan()[-1].status == "partial"
+    assert not history.requested("thread/turns/list")
+    assert not history.requested("thread/items/list")
 
 
 @pytest.mark.parametrize("side", [False, True])

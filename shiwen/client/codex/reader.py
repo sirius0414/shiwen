@@ -10,12 +10,12 @@ from pathlib import Path
 from ..sources import ScanPoint, SourcePage
 from .identity import CodexIdentity, account_key, project_key
 from .messages import foreign_or_generated, identifier, overlaps, read_turn
-from .protocol import CodexUnavailable, Frame, ReadOnly, _remaining, connection
+from .protocol import GROUP_LIMIT, CodexUnavailable, Frame, ReadOnly, _remaining, connection
 from .scan import Prefix, Restart, Scanner, fingerprint
 
 _INTERACTIVE = ("cli", "vscode", "appServer")
 _USER_ORIGINS = (None, "user", "realtime_voice", "chatgpt_handoff")
-_AUTOMATIC = ("automation", "cron", "subagent", "guardian", "summary")
+_AUTOMATIC = ("automation", "cron", "subagent", "guardian", "summary", "agent_created_thread")
 
 
 class _Scope:
@@ -210,6 +210,7 @@ class _Scope:
             yield {key: row.get(key) for key in keep} | {
                 "archived": archived,
                 "indexProof": fingerprint(row, project),
+                "origin": origin,
             }
 
     def _same_folder(self, value: object) -> bool:
@@ -237,6 +238,39 @@ class _Scope:
         )
         return fingerprint(project) if valid else ""
 
+    def _origins(self, rows: list[Frame]) -> set[str]:
+        """Classify sparse index rows before fetching any turn headers or bodies."""
+        unknown = [row for row in rows if row["origin"] is None]
+        skip: set[str] = set()
+        for offset in range(0, len(unknown), GROUP_LIMIT):
+            chunk = unknown[offset : offset + GROUP_LIMIT]
+            requests = [{"threadId": row["id"], "includeTurns": False} for row in chunk]
+            if callable(getattr(self.rpc, "batch", None)):
+                replies = self._group("thread/read", requests)
+            else:
+                replies = []
+                for request in requests:
+                    self.verify()
+                    replies.append(self.rpc.call("thread/read", request))
+                self.verify()
+            for row, reply in zip(chunk, replies, strict=True):
+                tid = row["id"]
+                meta = reply.get("thread")
+                if (
+                    not isinstance(meta, dict)
+                    or meta.get("id") != tid
+                    or meta.get("turns") != []
+                    or not self._same_folder(meta.get("cwd"))
+                ):
+                    raise CodexUnavailable("codex_unknown", "partial")
+                origin = meta.get("threadSource")
+                if origin in _AUTOMATIC:
+                    skip.add(tid)
+                elif origin is None or origin not in _USER_ORIGINS or foreign_or_generated(meta):
+                    skip.add(tid)
+                    self.gap = "codex_unknown"
+        return skip
+
     def _discover(
         self,
         parent: str | None = None,
@@ -254,7 +288,10 @@ class _Scope:
                     continue
                 self.threads[tid] = thread
                 found.append(tid)
-        return found
+        skip = self._origins([self.threads[tid] for tid in found])
+        for tid in skip:
+            del self.threads[tid]
+        return [tid for tid in found if tid not in skip]
 
     def _metadata(self, tid: str) -> Frame:
         self.verify()
@@ -273,6 +310,13 @@ class _Scope:
             or not self._same_folder(meta.get("cwd"))
             or meta.get("source") not in _INTERACTIVE
             or meta.get("threadSource") not in _USER_ORIGINS
+            or (
+                tid in self.threads
+                and (
+                    meta.get("threadSource") is None
+                    or self.threads[tid]["origin"] not in (None, meta["threadSource"])
+                )
+            )
             or foreign_or_generated(meta)
         ):
             raise CodexUnavailable("codex_unknown", "partial")

@@ -69,6 +69,66 @@ send({"id": req["id"], "result": {"account": None}})
         assert rpc.call("account/read", {"refreshToken": False}) == {"account": None}
 
 
+_START = """\
+send({"id": req["id"], "result": {}})
+assert receive() == {"method": "initialized"}
+req = receive()
+notice = {"method": "account/updated", "emittedAtMs": 123,
+          "params": {"reason": "workspaceRoutingReady", "authMode": "chatgpt", "planType": "free"}}
+profile = {"account": {"type": "chatgpt", "planType": "free"}}
+"""
+
+
+def test_startup_routing_notice_requires_an_immediate_matching_account_read(tmp_path):
+    script = (
+        _START
+        + """\
+assert req["method"] == "account/read"
+send(notice)
+send({"id": req["id"], "result": profile})
+req = receive()
+send(notice)
+send({"id": req["id"], "result": profile})
+"""
+    )
+    with connection(tmp_path, script) as rpc:
+        rpc.call("initialize", {})
+        result = rpc.call("account/read", {"refreshToken": False})
+        assert result["account"]["planType"] == "free"
+        with pytest.raises(CodexUnavailable, match="codex_connection"):
+            rpc.call("account/read", {"refreshToken": False})
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        'notice["params"]["reason"] = "unknown"',
+        'notice["params"]["authMode"] = "apikey"',
+        'notice["method"] = "account/login/completed"',
+        'notice["id"] = req["id"]',
+        'notice["emittedAtMs"] = False',
+        'notice["params"]["extra"] = True',
+        'profile["account"]["type"] = "apikey"',
+        'profile["account"]["planType"] = "plus"',
+        'profile["account"] = None',
+        "send(notice)",
+    ],
+)
+def test_other_startup_account_events_never_authorize_history(tmp_path, change):
+    script = _START + change + '\nsend(notice)\nsend({"id": req["id"], "result": profile})'
+    with connection(tmp_path, script) as rpc:
+        rpc.call("initialize", {})
+        with pytest.raises(CodexUnavailable, match="codex_connection"):
+            rpc.call("account/read", {"refreshToken": False})
+
+
+def test_routing_notice_during_history_request_closes_the_exchange(tmp_path):
+    with connection(tmp_path, _START + "send(notice)") as rpc:
+        rpc.call("initialize", {})
+        with pytest.raises(CodexUnavailable, match="codex_connection"):
+            rpc.call("thread/list", {})
+
+
 @pytest.mark.parametrize(
     "method,params",
     [

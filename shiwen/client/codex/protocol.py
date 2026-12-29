@@ -195,13 +195,30 @@ def _capabilities(
         raise CodexUnavailable("codex_schema") from None
 
 
+def _routing_ready(packet: Frame) -> str | None:
+    """Accept only the initial ChatGPT workspace routing notification."""
+    params = packet.get("params")
+    if (
+        packet.keys() <= {"method", "params", "emittedAtMs"}
+        and ("emittedAtMs" not in packet or type(packet["emittedAtMs"]) is int)
+        and isinstance(params, dict)
+        and params.keys() == {"authMode", "planType", "reason"}
+        and params["authMode"] == "chatgpt"
+        and params["reason"] == "workspaceRoutingReady"
+        and isinstance(params["planType"], str)
+        and params["planType"]
+    ):
+        return params["planType"]
+    return None
+
+
 class ReadOnly:
     """One bounded group at a time. Drain replies while the peer reads our requests."""
 
     def __init__(self, process: subprocess.Popen[bytes], *, deadline: float | None = None):
         self._proc = process
         self._deadline = deadline
-        self._requests: queue.Queue[tuple[bytes, tuple[int, ...]] | None] = queue.Queue()
+        self._requests: queue.Queue[tuple[str, bytes, tuple[int, ...]] | None] = queue.Queue()
         self._writes: queue.Queue[bytes | None] = queue.Queue()
         self._replies: queue.Queue[list[Frame] | None] = queue.Queue()
         self._seq = 0
@@ -231,12 +248,17 @@ class ReadOnly:
     def _exchange(self) -> None:
         stdout = self._proc.stdout
         assert stdout
+        initialized = False
         try:
             while (task := self._requests.get()) is not None:
-                request, ids = task
+                method, request, ids = task
                 self._writes.put(request)
                 if not ids:
                     continue
+                # No history has been requested yet. The first account/read must
+                # confirm the startup notice. Later account changes abort the batch.
+                starting = initialized and ids == (2,) and method == "account/read"
+                ready_plan = None
                 replies: dict[int, Frame] = {}
                 remaining = _MAX_FRAME
                 notices = 0
@@ -254,14 +276,30 @@ class ReadOnly:
                             notices > _MAX_NOTICES
                             or "id" in packet
                             or not isinstance(packet["method"], str)
-                            or packet["method"] in ("account/updated", "account/login/completed")
+                            or packet["method"] == "account/login/completed"
                         ):
                             return
+                        if packet["method"] == "account/updated":
+                            if not starting or ready_plan is not None:
+                                return
+                            ready_plan = _routing_ready(packet)
+                            if ready_plan is None:
+                                return
                         continue
                     key = packet.get("id")
                     if type(key) is not int or key not in ids or key in replies:
                         return
                     replies[key] = packet
+                if ready_plan is not None:
+                    result = replies[2].get("result")
+                    account = result.get("account") if isinstance(result, dict) else None
+                    if (
+                        not isinstance(account, dict)
+                        or account.get("type") != "chatgpt"
+                        or account.get("planType") != ready_plan
+                    ):
+                        return
+                initialized = ids == (1,) and method == "initialize"
                 self._replies.put([replies[key] for key in ids])
         except (OSError, ValueError, RecursionError):
             pass
@@ -307,7 +345,7 @@ class ReadOnly:
                 raise CodexUnavailable("codex_format", "unreadable")
         budget = _remaining(deadline)
         self._seq = ids[-1]
-        self._requests.put((bytes(payload), ids))
+        self._requests.put((method, bytes(payload), ids))
         try:
             responses = self._replies.get(timeout=budget)
         except queue.Empty:
@@ -323,7 +361,7 @@ class ReadOnly:
             if not isinstance(response.get("result"), dict):
                 raise CodexUnavailable("codex_format", "unreadable")
         if method == "initialize":
-            self._requests.put((b'{"method":"initialized"}\n', ()))
+            self._requests.put(("initialized", b'{"method":"initialized"}\n', ()))
         return [response["result"] for response in responses]
 
     def close(self, deadline: float | None) -> None:
