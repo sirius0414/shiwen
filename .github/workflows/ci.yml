@@ -134,9 +134,110 @@ jobs:
           ./node_modules/.bin/playwright install --with-deps "$BROWSER"
           ./node_modules/.bin/playwright test --project="$BROWSER" --shard="$SHARD" --workers=2 --retries=0
 
+  nas:
+    name: NAS / Linux x86-64
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: '0.9.27'
+          enable-cache: false
+      - name: Build Web, Python wheel and native Linux archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm --prefix web ci --ignore-scripts --no-audit --no-fund
+          npm --prefix web run build
+          python3 -IB scripts/build_wheel.py
+          wheels=(build/dist/shiwen-*.whl)
+          test "${#wheels[@]}" = 1
+          digest=$(sha256sum "${wheels[0]}" | cut -d ' ' -f1)
+          python3 -IB server/linux/build.py --arch x86_64 --python 3.12 \
+            --wheel "${wheels[0]}" --wheel-sha256 "$digest"
+          server=build/server/shiwen-server-linux-x86_64-cp312.tar.gz
+          python3 -IB server/nas/build.py --arch amd64 --server "$server" \
+            --sha256 "$(sha256sum "$server" | cut -d ' ' -f1)" --output build/packages
+      - name: Install, back up, restore separately, update and undo on a fresh Docker engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd build/packages
+          tar -xzf shiwen-nas-amd64.tar.gz
+          cd shiwen-nas-amd64
+          sha256sum -c SHA256SUMS
+          docker pull "$(awk '$1=="FROM"{print $2;exit}' Dockerfile)"
+          python3 -IB "$GITHUB_WORKSPACE/scripts/check_nas_release.py" --github-hosted
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nas-amd64
+          path: build/packages/shiwen-nas-amd64.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  desktop:
+    name: Desktop / macOS arm64
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: '0.9.27'
+          enable-cache: false
+      - name: Package the menu bar app with verified runtime notices
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          swiftc --version
+          xcrun --sdk macosx --show-sdk-version
+          mkdir -p build
+          curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error \
+            --retry 3 --max-time 600 -o build/runtime.tar.zst \
+            'https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.14.11%2B20261215-aarch64-apple-darwin-pgo%2Blto-full.tar.zst'
+          echo '3a6941beec77f6dae5163b514498f3e802557e9a19c1147d5c8654a327c7c273  build/runtime.tar.zst' | shasum -a 256 -c -
+          ./server/macos/package.sh desktop build/runtime.tar.zst
+      - name: Verify the local archive using an isolated installation
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root=$(cd "$(mktemp -d)" && pwd -P)
+          trap 'rm -rf "$root"' EXIT
+          mkdir -p "$root/Library/Application Support" "$root/tmp"
+          export HOME="$root" CFFIXED_USER_HOME="$root" TMPDIR="$root/tmp"
+          archive=build/macos/Shiwen.zip
+          digest=$(shasum -a 256 "$archive" | cut -d ' ' -f1)
+          /usr/bin/python3 -IB desktop/macos/install.py --local-build --archive "$archive" --sha256 "$digest"
+          c="$root/Applications/Shiwen.app/Contents/Resources/collector"
+          test -s "$c/licenses/runtime/LICENSE.openssl-3.txt"
+          test -s "$c/SHIWEN-LICENSE.txt"
+          printf '%s\n' '{"action":"status"}' | PYTHONTZPATH='' "$c/shiwen-client" --state "$root/empty" desktop |
+            /usr/bin/python3 -IB -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("ok") is True and d.get("paired") is False else 1)'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-arm64-development
+          path: build/macos/Shiwen.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
   gate:
     name: CI gate
-    needs: [python, web]
+    needs: [python, web, nas, desktop]
     if: always()
     permissions: {}
     runs-on: ubuntu-24.04
@@ -146,6 +247,47 @@ jobs:
         env:
           PYTHON_RESULT: ${{ needs.python.result }}
           WEB_RESULT: ${{ needs.web.result }}
+          NAS_RESULT: ${{ needs.nas.result }}
+          DESKTOP_RESULT: ${{ needs.desktop.result }}
         run: |
           test "$PYTHON_RESULT" = success
           test "$WEB_RESULT" = success
+          case "$GITHUB_EVENT_NAME" in
+            push|workflow_dispatch)
+              test "$NAS_RESULT" = success
+              test "$DESKTOP_RESULT" = success ;;
+          esac
+
+  provenance:
+    name: Attest verified main packages
+    needs: [gate, nas, desktop]
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      github.ref == 'refs/heads/main' &&
+      github.workflow_ref == format('{0}/.github/workflows/ci.yml@refs/heads/main', github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nas-amd64
+          path: nas
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-arm64-development
+          path: desktop
+      - name: Check both subjects before attestation
+        run: |
+          test -s nas/shiwen-nas-amd64.tar.gz
+          test -s desktop/Shiwen.zip
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            nas/shiwen-nas-amd64.tar.gz
+            desktop/Shiwen.zip
+          create-storage-record: false
