@@ -39,13 +39,45 @@ sudo ./deploy.sh start
 sudo ./deploy.sh backup
 ~~~
 
-The shiwen-server container uses the unless-stopped restart policy. The backup command prompts for a separate passphrase and writes a verified encrypted backup to the volume. Follow the printed instructions to copy that file to protected off-host storage. Keep the passphrase separately. Monitor capacity as backups accumulate. For recovery, use backup verify and backup --db NEW_LIBRARY restore ARCHIVE in a matching Linux release. Restore into a fresh location, verify and reauthorize access. Keep the live library intact. Verify an off-host backup before migrations. There is no automatic upgrade.
+The shiwen-server container uses the unless-stopped restart policy. The backup command prompts for a separate passphrase and writes a verified encrypted backup to the volume. Follow the printed instructions to copy that file to protected off-host storage. Keep the passphrase separately. Monitor capacity as backups accumulate. For recovery, use backup verify and backup --db NEW_LIBRARY restore ARCHIVE in a matching Linux release. Restore into a fresh location, verify and reauthorize access. Keep the live library intact. Verify an off-host backup before any upgrade or migration.
 
 After an interruption, first check status. Use start for a stopped container. If the container is missing and its initialized volume is detached, run the command below with the same release. It checks the library on a read-only mount before rebuilding the container. Keep unknown, empty, damaged or busy volumes for inspection. Avoid volume deletion, Docker pruning and reinitialization during recovery.
 
 ~~~sh
 sudo ./deploy.sh attach
 ~~~
+
+## Updating a managed installation
+
+Use a fresh directory for each release. Verify the SHA-256 of the **outer archive** against a trusted release before extracting or running anything. Keep the old package available. The release ID printed by the script is the SHA-256 of the **inner SHA256SUMS file**. The image tag uses its first 20 characters.
+
+The update commands need Python 3.8+ on the Linux host and only use its standard library. Run all deployment commands from one administrator account. A root deployment also uses a shared lock directory under /run. Keep older packages, scheduled backup jobs and other Docker operators idle during the switch.
+
+~~~sh
+sha256sum -c SHA256SUMS
+sudo ./deploy.sh update-check
+sudo ./deploy.sh backup
+~~~
+
+Preflight builds and self-tests the candidate without stopping the active service. It checks the managed container and volume, requires a healthy current service and compares SQL files and storage initialization code in both images. It rejects storage changes. Review release notes for application-level compatibility. Plan separate migrations for changes to the data format.
+
+Export the encrypted file using the instructions printed by backup. Keep the original file in the volume. On a protected second device, verify the exported copy with `./shiwen backup verify FILE` from the current server release, then compute `sha256sum FILE` on that device. Use the full active release ID for CURRENT, the original basename for BACKUP and the exported copy's lowercase SHA-256 for SHA256. The script checks the local file's type, permissions, header, age (at most 24 hours) and digest. Only the operator can confirm secure off-host storage and successful decryption.
+
+~~~sh
+sudo ./deploy.sh update CURRENT BACKUP SHA256
+sudo ./deploy.sh status
+~~~
+
+Schedule a short outage. The old server stops before a read-only database check and candidate startup. Both use the same volume, loopback port and access settings. Only one server may run. Startup or readiness failure triggers an attempt to restart the previous program. After success, check your existing Web entry point, sign-in and device synchronization. Then run **one** of these commands from the candidate directory.
+
+~~~sh
+sudo ./deploy.sh finalize-update
+sudo ./deploy.sh undo-update
+~~~
+
+Finalizing removes the stopped predecessor. Undo restarts it and removes the stopped candidate. Both retain all writes to the library, gateway settings and backups. Neither restores a database snapshot. `rollback` only undoes an access-mode change.
+
+After an interruption inspect status and container names first. When a verified pair remains, use undo-update to recover the previous version. Avoid manual starts, volume removal, pruning and concurrent changes. If the pair cannot be verified, keep the containers and volume for inspection. After finalization use the new package for attach. The volume label records its original release, and a private marker records the last confirmed version.
 
 ## Optional HTTPS gateway
 

@@ -13,7 +13,7 @@ import sys
 from contextlib import closing
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 PRIVATE = Path("/state/private")
 LIBRARY = PRIVATE / "library"
@@ -21,6 +21,7 @@ DB = LIBRARY / "library.sqlite3"
 SETUP = LIBRARY / "setup"
 ROUTE = LIBRARY / "route"
 PREVIOUS = LIBRARY / "previous"
+RELEASE = PRIVATE / "current-release"
 SERVER = "/opt/shiwen/shiwen"
 ADDRESS = "127.0.0.1"
 PORT = 8765
@@ -42,12 +43,23 @@ def route(value: str) -> str:
 
 
 def write(path: Path, value: str) -> None:
-    tmp = path.with_name("." + path.name + ".tmp")
-    with tmp.open("w", encoding="ascii") as stream:
-        stream.write(value)
-        stream.flush()
-        os.fsync(stream.fileno())
-    os.replace(tmp, path)
+    tmp = None
+    try:
+        with NamedTemporaryFile("w", encoding="ascii", dir=path.parent, delete=False) as stream:
+            tmp = Path(stream.name)
+            stream.write(value)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, path)
+        if hasattr(os, "O_DIRECTORY"):
+            parent = os.open(path.parent, os.O_DIRECTORY)
+            try:
+                os.fsync(parent)
+            finally:
+                os.close(parent)
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
 
 
 def initialize() -> None:
@@ -116,8 +128,17 @@ def run(args: list[str]) -> None:
         initialize()
         return
     require(DB.is_file() and DB.stat().st_size > 0)
-    if args == ["validate"]:
+    if args[:1] == ["validate"]:
+        if len(args) != 1:
+            require(len(args) == 3 and all(re.fullmatch("[a-f0-9]{64}", item) for item in args[1:]))
+            require(not RELEASE.is_symlink())
+            current = RELEASE.read_text(encoding="ascii") if RELEASE.exists() else args[2]
+            require(args[1] == current)
         validate()
+        return
+    if len(args) == 2 and args[0] == "set-release":
+        require(re.fullmatch("[a-f0-9]{64}", args[1]) is not None and not RELEASE.is_symlink())
+        write(RELEASE, args[1])
         return
     if args == ["rollback"]:
         write(ROUTE, route(PREVIOUS.read_text(encoding="ascii")))

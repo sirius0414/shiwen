@@ -12,7 +12,7 @@ from pathlib import Path, PurePosixPath
 HERE = Path(__file__).resolve().parent
 ARCH = {"amd64": "x86_64", "arm64": "aarch64"}
 GUIDES = ("README.md", "README.zh-CN.md")
-SERVICE = ("Dockerfile", "deploy.sh", "runner.py", *GUIDES)
+SERVICE = ("Dockerfile", "deploy.sh", "runner.py", "update.py", *GUIDES)
 GATEWAY = ("nginx_site.py", "tunnel.sh", "start", "gateway_local.py", *GUIDES)
 RELAY = (
     "nginx_site.py",

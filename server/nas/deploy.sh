@@ -23,6 +23,10 @@ usage() {
   ./deploy.sh setup-code            终端查看初次设置码 · Show initial code in a TTY
   ./deploy.sh start | stop          启动或停止 · Start or stop
   ./deploy.sh backup                加密备份 · Encrypted backup
+  ./deploy.sh update-check          预检同结构更新 · Preflight a compatible update
+  ./deploy.sh update CURRENT BACKUP SHA256   核验备份后换版 · Check backup and update
+  ./deploy.sh undo-update           恢复旧程序 · Restore the previous program
+  ./deploy.sh finalize-update       确认并移除旧容器 · Finalize and remove the stopped container
   ./deploy.sh proxy DOMAIN          切换到 HTTPS 反代 · Require a trusted TLS proxy
   ./deploy.sh local                 恢复本机访问 · Restore local mode
   ./deploy.sh rollback              撤销上次入口切换 · Undo the last access-mode change
@@ -32,8 +36,9 @@ EOF
 action=${1:-help}
 case "$action" in
     help|-h|--help) usage; exit 0 ;;
+    update) [ "$#" -eq 4 ] || { usage; exit 2; } ;;
     proxy) [ "$#" -eq 2 ] && [ "$2" != local ] || { usage; exit 2; } ;;
-    check|install|attach|status|setup-code|start|stop|backup|local|rollback) [ "$#" -eq 1 ] || exit 2 ;;
+    check|install|attach|status|setup-code|start|stop|backup|local|rollback|update-check|undo-update|finalize-update) [ "$#" -eq 1 ] || exit 2 ;;
     *) usage; exit 2 ;;
 esac
 
@@ -47,7 +52,16 @@ done
 case "$action" in
     check|status) ;;
     *)
-        exec 9<deploy.sh
+        # Serialize across unpacked releases of this application on a root-managed host.
+        if [ "$(id -u)" = 0 ]; then
+            lockdir=/run/shiwen-nas
+            [ -d "$lockdir" ] || mkdir -m 700 "$lockdir" || exit 1
+            [ ! -L "$lockdir" ] && [ "$(stat -c '%u:%a' "$lockdir")" = 0:700 ] ||
+                fail '锁目录不可用。 Unsafe lock directory.'
+            exec 9<"$lockdir"
+        else
+            exec 9<deploy.sh
+        fi
         flock -n 9 || fail '部署操作正在进行。 Another operation is in progress.' ;;
 esac
 system=$(engine info --format '{{.OSType}}/{{.Architecture}}') ||
@@ -65,8 +79,8 @@ case "$security" in *rootless*) fail '不支持无根网络。 Rootless networki
 
 # Do not query arbitrary paths supplied by a tampered checksum manifest.
 verify() {
-    [ "$(wc -l < SHA256SUMS)" -eq 7 ] || fail '清单不完整。 Invalid manifest.'
-    for file in ARCH deploy.sh Dockerfile runner.py server.tar.gz README.md README.zh-CN.md; do
+    [ -f SHA256SUMS ] && [ ! -L SHA256SUMS ] && [ "$(wc -l < SHA256SUMS)" -eq 8 ] || fail '清单不完整。 Invalid manifest.'
+    for file in ARCH deploy.sh Dockerfile runner.py update.py server.tar.gz README.md README.zh-CN.md; do
         [ -f "$file" ] && [ ! -L "$file" ] || fail '安装文件缺失或为链接。 Invalid package file.'
         line=$(sha256sum "$file")
         grep -Fqx "$line" SHA256SUMS || fail '校验失败。 Package checksum mismatch.'
@@ -90,7 +104,8 @@ check_volume() {
 }
 check_detached() {
     check_volume
-    [ "$(engine volume inspect -f '{{index .Labels "org.shiwen.release"}}' "$volume")" = "$release" ] ||
+    origin=$(engine volume inspect -f '{{index .Labels "org.shiwen.release"}}' "$volume")
+    [ "$action" = attach ] || [ "$origin" = "$release" ] ||
         fail '数据卷版本不符。 Volume release mismatch.'
     attached=$(engine container ls -aq --filter "volume=$volume")
     [ -z "$attached" ] || fail '数据卷仍有关联容器。 Volume is still attached.'
@@ -122,10 +137,42 @@ ready() {
 report() {
     state=$(engine inspect -f '{{.State.Status}}' "$name")
     printf '%s\n' "$state"
+    engine inspect -f '{{index .Config.Labels "org.shiwen.release"}}' "$name"
     if [ "$state" != running ] || ! run_in status; then
         fail '服务未就绪。 Service not ready.'
     fi
 }
+
+build_candidate() {
+    if engine image inspect "$image" >/dev/null 2>&1; then
+        [ "$(owner_of image "$image")" = "$marker" ] &&
+            [ "$(engine image inspect -f '{{index .Config.Labels "org.shiwen.release"}}' "$image")" = "$release" ] ||
+            fail '镜像名冲突。 Image tag conflict.'
+    fi
+    # The build context can contain only the three public runtime inputs.
+    tar -cf - Dockerfile runner.py server.tar.gz |
+        engine build --network none --label "$owner=$marker" --label "org.shiwen.release=$release" -t "$image" -
+    id=$(engine image inspect -f '{{.Id}}' "$image")
+    run_private none "$id" verify
+}
+
+case "$action" in
+    update-check|update|undo-update|finalize-update)
+        verify
+        hash=$(sha256sum SHA256SUMS)
+        release=${hash%% *}
+        python3 -I -S -B -c 'import sys; sys.exit(sys.version_info < (3,8))' ||
+            fail '需要 Python 3.8 或更高版本。 Python 3.8+ required.'
+        case "$action" in
+            update-check|update)
+                check_service
+                image="shiwen-nas:$(printf '%.20s' "$release")"
+                build_candidate
+                shift
+                exec python3 -I -S -B update.py "$action" "$release" "$id" "$@" ;;
+            *) exec python3 -I -S -B update.py "$action" "$release" ;;
+        esac ;;
+esac
 
 if [ "$action" = check ] || [ "$action" = install ] || [ "$action" = attach ]; then
     verify
@@ -153,16 +200,7 @@ if [ "$action" = check ] || [ "$action" = install ] || [ "$action" = attach ]; t
         printf '%s\n' '未进行安装。 No changes made.'
         exit 0
     fi
-    if engine image inspect "$image" >/dev/null 2>&1; then
-        [ "$(owner_of image "$image")" = "$marker" ] &&
-            [ "$(engine image inspect -f '{{index .Config.Labels "org.shiwen.release"}}' "$image")" = "$release" ] ||
-            fail '镜像名冲突。 Image tag conflict.'
-    fi
-    # The build context can contain only the three public runtime inputs.
-    tar -cf - Dockerfile runner.py server.tar.gz |
-        engine build --network none --label "$owner=$marker" --label "org.shiwen.release=$release" -t "$image" -
-    id=$(engine image inspect -f '{{.Id}}' "$image")
-    run_private none "$id" verify
+    build_candidate
     run_private host "$id" port || fail '端口 8765 不可用。 Port 8765 unavailable.'
     if exists; then fail '名称冲突。 Name conflict.'; fi
     if [ "$action" = install ]; then
@@ -173,7 +211,7 @@ if [ "$action" = check ] || [ "$action" = install ] || [ "$action" = attach ]; t
         run_private none --mount "type=volume,src=$volume,dst=/state" "$id" init
     else
         check_detached
-        run_private none --mount "type=volume,src=$volume,dst=/state,readonly,volume-nocopy" "$id" validate ||
+        run_private none --mount "type=volume,src=$volume,dst=/state,readonly,volume-nocopy" "$id" validate "$release" "$origin" ||
             fail '原库校验失败，已停止。 Existing library check failed. Stopping.'
     fi
     engine run -d --name "$name" --network host --label "$owner=$marker" \
