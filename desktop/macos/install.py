@@ -95,7 +95,7 @@ def atomic(source: Path, target: Path, swap: bool):
         raise OSError(ctypes.get_errno(), "atomic rename")
 
 
-def run(*args):
+def run(*args, stdout_only=False):
     result = subprocess.run(
         args,
         check=False,
@@ -107,7 +107,15 @@ def run(*args):
     require(
         result.returncode == 0, "归档、签名或系统检查失败。 Archive, signature or system check failed."
     )
-    return result.stdout + result.stderr
+    return result.stdout if stdout_only else result.stdout + result.stderr
+
+
+def verify_architecture(exe: Path):
+    # Compare whole Mach-O slices from stdout. Some lipo versions reject a
+    # thin executable with -verify_arch even when -archs lists its native CPU.
+    arch = os.uname().machine.encode("ascii")
+    slices = run("lipo", "-archs", exe, stdout_only=True).split()
+    require(arch in (b"arm64", b"x86_64") and arch in slices, "架构不符。 Incompatible architecture.")
 
 
 def quarantined(path: Path):
@@ -206,7 +214,7 @@ def verify(app: Path, team: str | None):
     helper = collector / "shiwen-client"
     for exe in (contents / "MacOS" / "Shiwen", helper):
         require(exe.is_file() and os.access(exe, os.X_OK))
-        run("lipo", "-verify_arch", os.uname().machine, exe)
+        verify_architecture(exe)
     run("codesign", "--verify", "--deep", "--strict", app)
     run("codesign", "--verify", "--strict", helper)
     if links:

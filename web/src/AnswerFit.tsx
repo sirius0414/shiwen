@@ -1,5 +1,5 @@
 import { MessageSquareText } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, ApiError, requestInference, segment, useAction } from "./api";
 import { noResend, validateRecipient, type Recipient } from "./generation";
 import { useLocale } from "./i18n";
@@ -120,8 +120,12 @@ export function AnswerFit({ item, refresh, invalidate }: Props) {
       target.focus();
       returnFocus.current = false;
     }
-    if (error || (preview && !submitted)) heading.current?.focus();
   }, [error, preview, receipt, submitted, !!dialog, blocked]);
+  // Complete the focus change before the new controls can receive a keydown.
+  // Moving focus between Space down and up can discard a checkbox activation.
+  useLayoutEffect(() => {
+    if (error || (preview && !submitted)) heading.current?.focus();
+  }, [error, preview, submitted]);
   function start() {
     if (busy || consent || locked || receipt || blocked || item.answer_checkable !== true) return;
     mark(false);

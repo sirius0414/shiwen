@@ -150,8 +150,11 @@ final class CollectorJob: @unchecked Sendable {
         let variables =
             allowed.compactMap { key in environment[key].map { key + "=" + $0 } }
             + CodexCLI.variables(selection)
-        var args = [executable.path, "desktop"].map { strdup($0) } + [nil]
-        var env = variables.map { strdup($0) } + [nil]
+        func duplicate(_ value: String) -> UnsafeMutablePointer<CChar>? {
+            value.withCString { strdup($0) }
+        }
+        var args = [executable.path, "desktop"].map(duplicate) + [nil]
+        var env = variables.map(duplicate) + [nil]
         defer { for value in args + env { free(value) } }
         guard args.dropLast().allSatisfy({ $0 != nil }), env.dropLast().allSatisfy({ $0 != nil })
         else { return false }

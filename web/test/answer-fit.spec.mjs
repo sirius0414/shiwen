@@ -66,7 +66,11 @@ async function previewed(page) {
 async function allow(page) {
   await previewed(page);
   const consent = modal(page).getByRole("checkbox");
+  await expect(
+    modal(page).getByRole("heading", { level: 3, name: "Review the question and reply" }),
+  ).toBeFocused();
   await consent.press("Space");
+  await expect(consent).toBeFocused();
   await expect(consent).toBeChecked();
   await expect(submit(page)).toBeEnabled();
   await submit(page).press("Enter");

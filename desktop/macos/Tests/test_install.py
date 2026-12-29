@@ -39,10 +39,7 @@ class Installer(unittest.TestCase):
             input=b"int main(void) {return 0;}",
             env={"PATH": os.confstr("CS_PATH"), "HOME": tmp.name, "TMPDIR": tmp.name},
         )
-        # Check the actual Mach-O slice, even when the runner's default compiler target differs.
-        if arch.encode() not in cls.mod.run("lipo", "-archs", exe).split():
-            raise AssertionError("Test executable does not match the host architecture")
-        cls.mod.run("lipo", "-verify_arch", arch, exe)
+        cls.mod.verify_architecture(exe)
         cls.zips = {}
         for label in ("1", "2", "3", "other", "tampered"):
             app = cls.scratch / cls.mod.NAME
@@ -112,6 +109,21 @@ class Installer(unittest.TestCase):
         self.mod.install(self.home, None, None, None)
         self.assertEqual(self.version(self.target), "2")
         self.assertEqual(self.version(self.previous), "3")
+
+    def test_exact_architecture_excludes_diagnostics_and_partial_matches(self):
+        path = self.scratch / "program"
+        native = os.uname().machine.encode()
+        other = b"x86_64" if native == b"arm64" else b"arm64"
+        for output in (b"", other, native + b"extra"):
+            result = subprocess.CompletedProcess([], 0, output, b"diagnostic " + native)
+            with (
+                patch.object(subprocess, "run", return_value=result),
+                self.assertRaises(self.mod.Refused),
+            ):
+                self.mod.verify_architecture(path)
+        both = subprocess.CompletedProcess([], 0, other + b" " + native + b"\n", b"")
+        with patch.object(subprocess, "run", return_value=both):
+            self.mod.verify_architecture(path)
 
     def test_reinstall_keeps_previous(self):
         self.apply("1")
