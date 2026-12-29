@@ -78,3 +78,23 @@ Use macOS with Apple developer tools that include Swift 6. Run these commands fr
 The output is build/macos/Shiwen.app. Pass an optional second directory argument to change the output location. The build also unpacks and strictly verifies Shiwen.zip in a temporary directory. If a sync service adds Finder metadata and breaks strict signature verification, unpack the archive outside the synced folder. The shell targets the host architecture and macOS 13 or later. Bundled dependencies may require a newer system. The build applies an ad-hoc signature for local development. Distribution requires separate signing and notarization.
 
 Tests use temporary directories, synthetic sessions, a stand-in collector and in-memory system settings. The optional --views check renders the menu and settings offscreen in a graphical session. Tests leave the real application, browser, Keychain, login items and personal history untouched.
+
+## Install, update and roll back
+
+Run [install.py](install.py) from the repository root with Python 3.9 or later and the Apple command line tools. Quit Shiwen first. The installer uses the desktop app’s instance lock. It installs Shiwen.app in your user Applications folder, checks the package and its signatures, then exchanges the app bundles on the same volume. It keeps one previous version and leaves the device store, login items and Keychain alone. A changed signing identity may require system approval on the next launch.
+
+For a release signed with Developer ID and notarized, obtain the expected SHA-256 and Developer ID team identifier from a trusted source. Set `EXPECTED_SHA256` and `TEAM_ID` before running the command. The app and bundled collector must be signed by the same team. If Gatekeeper refuses a download, stop and verify the release with the publisher.
+
+~~~sh
+python3 -IB desktop/macos/install.py --archive build/macos/Shiwen.zip --sha256 "$EXPECTED_SHA256" --team "$TEAM_ID"
+~~~
+
+Only for an ad-hoc package built locally from trusted sources, use `--local-build` in place of `--team "$TEAM_ID"`. A SHA-256 digest alone cannot authenticate a publisher. The installer refuses quarantined development archives and mixed signing identities. Only local mode accepts the collector’s exact four-link Python 3.14 framework layout. All other symbolic links are rejected. The installer does not launch the app. Open Shiwen in your Applications folder after installation.
+
+To switch back, quit the client and run the next command using the same signing mode. This swaps the two app bundles. It does not rewind the server or local data.
+
+~~~sh
+python3 -IB desktop/macos/install.py --rollback --team "$TEAM_ID"
+~~~
+
+Run `python3 -IB -m unittest discover -s desktop/macos/Tests -p test_install.py` for a short check with synthetic apps and temporary home folders.

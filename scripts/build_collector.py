@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import plistlib
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -56,6 +58,84 @@ def _environment(scratch: Path) -> dict[str, str]:
         safe[key] = str(scratch / "temp")
     safe.update(PYINSTALLER_CONFIG_DIR=str(scratch / "cache"), PYTHONUTF8="1", PYTHONNOUSERSITE="1")
     return safe
+
+
+def _seal_python_framework(scratch: Path, env: dict[str, str]) -> None:
+    """Seal only PyInstaller's freshly assembled framework inside this private build."""
+
+    def require(ok: bool) -> None:
+        if not ok:
+            raise RuntimeError("Python 框架结构或签名异常。 Unexpected Python framework or signature.")
+
+    def directory(path: Path) -> None:
+        info = path.lstat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid())
+
+    require(scratch.name.startswith(".builder-") and (scratch.lstat().st_mode & 0o077) == 0)
+    internal = scratch / NAME / "_internal"
+    for parent in (scratch, scratch / NAME, internal):
+        directory(parent)
+    framework = internal / "Python.framework"
+    try:
+        framework.lstat()
+    except FileNotFoundError:
+        return  # The standalone runtime ships libpython directly.
+
+    # Check each real parent before inspecting its children. No extra versions or
+    # external links may become inputs to codesign, even via the bundle metadata.
+    tag = f"{sys.version_info.major}.{sys.version_info.minor}"
+    versions = framework / "Versions"
+    version = versions / tag
+    resources = version / "Resources"
+    signature = version / "_CodeSignature"
+    for folder in (framework, versions, version, resources):
+        directory(folder)
+    require(set(framework.iterdir()) == {framework / "Python", framework / "Resources", versions})
+    require(set(versions.iterdir()) == {versions / "Current", version})
+    require(set(resources.iterdir()) == {resources / "Info.plist"})
+    for link, target in (
+        (internal / "Python", f"Python.framework/Versions/{tag}/Python"),
+        (framework / "Python", "Versions/Current/Python"),
+        (framework / "Resources", "Versions/Current/Resources"),
+        (versions / "Current", tag),
+    ):
+        require(link.is_symlink() and os.readlink(link) == target)
+
+    library = version / "Python"
+    files = [library, resources / "Info.plist"]
+    entries = set(version.iterdir())
+    sealed = signature in entries
+    if sealed:
+        directory(signature)
+        require(set(signature.iterdir()) == {signature / "CodeResources"})
+        files.append(signature / "CodeResources")
+    require(entries - {signature} == {library, resources})
+    for path in files:
+        info = path.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1)
+    meta = plistlib.loads((resources / "Info.plist").read_bytes())
+    require(meta.get("CFBundleExecutable") == "Python" and meta.get("CFBundlePackageType") == "FMWK")
+
+    def codesign(*args: str | Path) -> bytes:
+        return subprocess.run(
+            ["/usr/bin/codesign", *args],
+            cwd=scratch,
+            env=env | {"LC_ALL": "C", "PATH": os.confstr("CS_PATH")},
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            check=True,
+            timeout=60,
+        ).stderr
+
+    if not sealed:
+        # PyInstaller signs the Mach-O before assembling Python.framework. Check
+        # that original signature as a bare library first. Never repair a bad seal.
+        with tempfile.TemporaryDirectory(dir=scratch) as probe:
+            bare = shutil.copyfile(library, Path(probe) / "Python")
+            codesign("--verify", "--strict", bare)
+            require(b"Signature=adhoc" in codesign("--display", "-vv", bare).splitlines())
+        codesign("--force", "--sign", "-", "--timestamp=none", framework)
+    codesign("--verify", "--strict", framework)
 
 
 def check(exe: Path, env: dict[str, str], scratch: Path) -> None:
@@ -146,6 +226,8 @@ def main() -> int:
             check=True,
         )
         bundle = scratch / NAME
+        if sys.platform == "darwin":
+            _seal_python_framework(scratch, env)
         # Test the bundled timezone data even on hosts with a system zoneinfo database.
         check(
             bundle / (NAME + ".exe" if os.name == "nt" else NAME), env | {"PYTHONTZPATH": ""}, scratch
