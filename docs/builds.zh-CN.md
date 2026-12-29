@@ -1,0 +1,28 @@
+# 构建与核验
+
+[English](builds.md) · 简体中文
+
+[CI 工作流](../.github/workflows/ci.yml)在 Linux、Windows 和 macOS 上检查应用，并在 Chromium、Firefox 和 WebKit 中运行浏览器测试。推送至 `main`、`ci/**` 或手动执行工作流时，还会构建下列安装包。只有主分支通过检查后才会进入来源证明步骤。该步骤只下载两个包，不检出或执行应用代码。工作流不访问正在运行的资料库，也不连接部署目标。
+
+| 目标 | 构建产物 | 检查内容 |
+| --- | --- | --- |
+| Linux x86-64 Docker 主机 | `nas-amd64` | 首次安装、双设备配对、重复收录、Wiki 与复习、在独立位置恢复加密备份、更新、撤销及确认 |
+| Apple 芯片 Mac | `macos-arm64-development` | 构建菜单栏应用，核验签名与许可，在临时用户目录中安装并检查未配对的采集器 |
+
+## 下载一个包
+
+请使用可信源码、具备 Actions 读取权限且支持[来源核验的 GitHub CLI](https://cli.github.com/manual/gh_attestation_verify) 和 Python 3.11 或更新版本。独立核对仓库和完整的 40 位提交标识。将 `REPOSITORY` 设为 `OWNER/REPOSITORY`，将 `COMMIT` 设为已检查的提交标识。在项目根目录执行，每次使用新的私有目录。
+
+```sh
+mkdir -p build
+mkdir -m 700 build/verified
+python3 -IB scripts/fetch_build.py nas --repo "$REPOSITORY" --commit "$COMMIT" --output build/verified
+```
+
+将 `nas` 改成 `mac` 可检查 Mac 开发包。[下载工具](../scripts/fetch_build.py)检查主分支相应工作流是否成功、产物是否唯一、外层归档摘要和内部文件名是否匹配。接着检查 GitHub 托管环境生成的来源证明，要求工作流、分支和提交全部一致。通过后才会在指定目录留下安装包，并打印该包的 SHA-256。工具不会安装应用。产物保留一天。过期后可在已核验的主分支版本上重新运行。主分支如有变化，请先检查新的提交标识。
+
+## 部署
+
+**NAS**　通过可信通道传输 `shiwen-nas-amd64.tar.gz`，在目标主机核对 SHA-256 与下载工具输出一致。解压到新的私有目录，按 [NAS 更新说明](../server/nas/README.zh-CN.md#更新已有服务)操作。先保留核验过的异机备份、测试恢复，再停止现有服务。通过原网页入口和设备检查后再确认更新。换版保留原网络和存储配置。
+
+**Mac**　开发包使用临时签名，用于检查构建。GitHub 来源证明不包含 Apple Developer ID 签名和公证。个人开发请使用核验过的提交[在本机构建](../server/macos/BUILD.zh-CN.md)，再按[安装与回滚说明](../desktop/macos/README.zh-CN.md)操作。`--local-build` 仅适用于自己在本机生成的包。保留系统安全检查，在同步核验完成前保留旧应用。

@@ -35,6 +35,8 @@ To browse stored knowledge you only need the server. Quitting a desktop client p
 
 ## Develop and verify
 
+See [verified builds](docs/builds.md) for hosted checks, artifact provenance and deployment on a Linux NAS or a Mac.
+
 ```sh
 uv sync --locked --all-extras
 uv run --locked --all-extras python -m pytest

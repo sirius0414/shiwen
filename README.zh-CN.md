@@ -35,6 +35,8 @@ uv run --locked python -m shiwen demo
 
 ## 开发与验证
 
+[构建与核验](docs/builds.zh-CN.md)介绍托管测试、构建包来源校验，以及在 Linux NAS 和 Mac 上部署的方法。
+
 ```sh
 uv sync --locked --all-extras
 uv run --locked --all-extras python -m pytest

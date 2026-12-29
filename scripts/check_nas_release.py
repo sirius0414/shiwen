@@ -245,7 +245,57 @@ def seed(folder):
     }
     reply, _ = request("/api/device/ingest", batch, token=pair["token"])
     require(reply["accepted"] == 2)
+    second, _ = request(
+        "/api/devices",
+        {"label": "Another device", "permissions": ["sync"], "scope_ids": [scope["id"]]},
+        cookie=cookie,
+    )
+    other, _ = request("/api/device/pair", {"code": second["code"]})
+    repeated, _ = request("/api/device/ingest", batch, token=other["token"])
+    require(repeated["accepted"] == 0 and repeated["duplicates"] == 2)
     return cookie, pair["token"], batch
+
+
+def exercise_learning(cookie):
+    # Only the browser session is used here. The collector has no review permission.
+    deadline = time.monotonic() + 60
+    while True:
+        rows, _ = request("/api/knowledge", {}, cookie=cookie)
+        if rows["total"]:
+            break
+        require(time.monotonic() < deadline, "Rule extraction timed out")
+        time.sleep(0.5)
+    require(rows["total"] == 1)
+    (item,) = rows["items"]
+    kid, version = item["id"], item["version_id"]
+    require(item["answer"] == ANSWER and item["source"] == "codex" and item["eligible"])
+    detail, _ = request("/api/knowledge/" + kid, cookie=cookie)
+    (question,) = detail["questions"]
+    require(question["text"] == QUESTION and question["knowledge_ids"] == [kid])
+    for locale in ("zh-CN", "en"):
+        wiki, _ = request("/api/wiki?locale=" + locale, cookie=cookie)
+        require(any(kid in topic["knowledge_ids"] for topic in wiki["topics"]))
+    task, _ = request(
+        "/api/review/practice", {"knowledge_id": kid, "version_id": version}, cookie=cookie
+    )
+    require(task["answer"] is None and task["hint"] is None)
+    grade, _ = request(
+        "/api/review/" + task["id"],
+        {"action": "independent", "version": task["version"]},
+        cookie=cookie,
+    )
+    require(grade["grade"] == "independent" and grade["due"] > grade["answered_at"])
+    return kid, version, task["id"], grade["due"]
+
+
+def verify_learning(cookie, expected):
+    kid, version, task, due = expected
+    history, _ = request("/api/review/" + kid, cookie=cookie)
+    require(history["version_id"] == version and history["graded_days"] == 1)
+    (attempt,) = history["reviews"]
+    require(attempt["id"] == task and attempt["grade"] == "independent" and attempt["due"] == due)
+    questions, _ = request("/api/questions", {}, cookie=cookie)
+    require(questions["total"] == 1)
 
 
 RESTORE = """
@@ -266,6 +316,7 @@ checks = (
     query('SELECT enabled, paused, allow_model FROM scopes') == [(0, 1, 0)],
     not query("SELECT 1 FROM local_config WHERE key='password'"),
     not query('SELECT 1 FROM devices'),
+    query("SELECT grade FROM review_attempts WHERE grade IS NOT NULL") == [('independent',)],
     query('SELECT text FROM revisions ORDER BY text') == sorted((x,) for x in sys.argv[1:]),
 )
 db.close()
@@ -345,12 +396,14 @@ def active(folder, release, session=None, *, seen=1):
     require(docker("container", "ls", "-q", "--no-trunc").decode().split() == [cid])
     require(request("/health")[0] == {"status": "ok"})
     if session:
-        cookie, token, batch = session
+        cookie, token, batch, learning = session
         settings, _ = request("/api/settings", cookie=cookie)
         require([s["id"] for s in settings["scopes"]] == [batch["scope_id"]])
+        require(settings["scopes"][0]["allow_model"] is False)
         # Replaying the same receipt checks that access and idempotency survive the switch.
         reply, _ = request("/api/device/ingest", batch, token=token)
         require(reply["accepted"] == 2)
+        verify_learning(cookie, learning)
     return cid, info["Image"], info["State"]["StartedAt"]
 
 
@@ -370,8 +423,11 @@ def exercise(scratch):
     run(previous, SERVICE, "check")
     run(previous, SERVICE, "install")
     original = active(previous, before)
-    stage("Set up the library, pair a test device and ingest two messages")
-    session = seed(previous)
+    stage("Pair two independent devices and deduplicate a conversation")
+    cookie, token, batch = seed(previous)
+    stage("Check extraction, evidence, bilingual wiki and scheduling in a browser session")
+    session = cookie, token, batch, exercise_learning(cookie)
+    verify_learning(cookie, session[3])
     stage("Create and export a protected backup")
     name, digest = backup_and_restore(previous, scratch, original[1])
 
