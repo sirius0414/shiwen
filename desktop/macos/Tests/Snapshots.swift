@@ -5,14 +5,18 @@ extension Suite {
         id: "snapshot", label: "自然科学 · Science", kind: "snapshot", bound: false, enabled: true)
 
     static func samplePage(total: Int = 21, offset: Int = 0) -> Reply {
-        let rows = (offset..<min(offset + 20, total)).map { number in
-            SnapshotItem(
-                id: String(format: "%032d", number + 1),
-                title: number == 0 ? "潮汐 · Tides" : "Orbit · 轨道 \(number)",
-                excerpt: number == 0
-                    ? "为什么会有潮汐？ What causes tides?" : "What determines the period of an orbit?",
+        var rows = [SnapshotItem]()
+        let end = min(offset + 20, total)
+        for number in offset..<end {
+            let id = String(format: "%032d", Int32(number + 1))
+            let title = number == 0 ? "潮汐 · Tides" : "Orbit · 轨道 \(number)"
+            let excerpt = number == 0
+                ? "为什么会有潮汐？ What causes tides?" : "What determines the period of an orbit?"
+            let row = SnapshotItem(
+                id: id, title: title, excerpt: excerpt,
                 count: 4, firstAt: 1_700_000_000, lastAt: 1_700_000_999, undated: 0,
                 redacted: 1, partial: number == 1, archived: number == 0)
+            rows.append(row)
         }
         return Reply(
             ok: true, code: "ok", confirmation: String(repeating: "b", count: 64),

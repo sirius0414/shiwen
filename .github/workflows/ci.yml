@@ -187,7 +187,7 @@ jobs:
   desktop:
     name: Desktop / macOS arm64
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -202,8 +202,10 @@ jobs:
         run: |
           set -euo pipefail
           test "$(uname -m)" = arm64
+          # Child builds use a clean environment. Select the SDK on this disposable runner.
+          sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
           swiftc --version
-          xcrun --sdk macosx --show-sdk-version
+          xcrun --sdk macosx --show-sdk-version | grep -E '^26[.]'
           mkdir -p build
           curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error \
             --retry 3 --max-time 600 -o build/runtime.tar.zst \
