@@ -1,0 +1,1 @@
+"""Shiwen desktop client."""
