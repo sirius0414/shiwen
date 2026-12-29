@@ -1,0 +1,39 @@
+.exclusions {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.exclusions > li + li {
+  border-block-start: 1px solid var(--line);
+}
+.exclusion {
+  display: flex;
+  gap: 0.35rem 0.9rem;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  padding-block: 0.8rem;
+}
+.exclusion > div {
+  min-width: 0;
+  flex: 1 1 16rem;
+  overflow-wrap: anywhere;
+}
+.exclusion summary {
+  font-size: var(--fine);
+  color: var(--accent);
+}
+.exclusion .code {
+  user-select: all;
+}
+.exclusion details code {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.exclusion button {
+  max-width: 100%;
+}
+.backup-help > div {
+  padding-block: 0.5rem;
+  font-size: var(--fine);
+}

@@ -1,0 +1,432 @@
+.explorer {
+  min-width: 0;
+}
+.filters {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  margin-bottom: 1.45rem;
+  min-width: 0;
+}
+.filter-head {
+  display: flex;
+  align-items: flex-end;
+  gap: 1rem;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.filter-head > :not(button) {
+  flex: 1 1 12rem;
+}
+.filter-head > .search-field {
+  flex-basis: 15rem;
+}
+.filter-head > button {
+  flex: none;
+}
+.date-input {
+  width: auto;
+  max-width: 17rem;
+}
+.segments {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.14rem;
+  padding: 0.19rem;
+  border-radius: 1.65rem;
+  background: var(--line);
+  width: fit-content;
+  max-width: 100%;
+}
+.segments button {
+  padding: 0.62rem 1.06rem;
+  border-radius: 1.55rem;
+  color: var(--muted);
+}
+.segments button[aria-pressed="true"] {
+  background: var(--paper);
+  color: var(--emphasis);
+  box-shadow: 0 1px 4px #19393219;
+}
+.segments button:hover {
+  color: var(--accent);
+}
+.wiki-tools {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.wiki-tools .search-field {
+  width: 100%;
+  max-width: 29rem;
+  flex: 1 1 16rem;
+}
+.side-filters {
+  margin-top: -0.75rem;
+}
+.browse {
+  display: grid;
+  grid-template-columns: minmax(16rem, 0.86fr) minmax(0, 1.6fr);
+  gap: var(--gap);
+  align-items: start;
+}
+.result-list {
+  min-width: 0;
+}
+.section-label {
+  font-size: var(--fine);
+  font-weight: 550;
+  color: var(--dim);
+  margin: 0.5rem 0 0.9rem 0.75rem;
+}
+.result-list .question-link {
+  padding: 1rem 0.75rem;
+  border-bottom: 0;
+  border-radius: 0.9rem;
+  gap: 0.6rem;
+}
+.result-list .question-link[aria-current],
+.result-list .question-link[aria-current]:hover {
+  background: var(--tint);
+  color: var(--emphasis);
+}
+.result-list .question-link[aria-current] small {
+  color: var(--muted);
+}
+.result-list .question-link:hover {
+  background: var(--paper);
+}
+.result-list .topic-link {
+  gap: 0.85rem;
+}
+.result-list .topic-link .clamp {
+  font-weight: 640;
+}
+.result-list .topic-link > svg:first-child {
+  color: var(--accent);
+}
+.reader {
+  min-width: 0;
+}
+.reader > .back {
+  display: none;
+}
+.reader > .text:not(.back) {
+  margin-bottom: 0.6rem;
+}
+.article {
+  background: var(--paper);
+  border-radius: var(--radius);
+  padding: clamp(1.5rem, 2.6vw, 2.35rem);
+  border: 1px solid var(--line);
+  box-shadow: var(--paper-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  min-width: 0;
+}
+.article header h2 {
+  font-size: clamp(1.3rem, 1.7vw, 1.68rem);
+  letter-spacing: -0.008em;
+  margin: 0.85rem 0 0.52rem;
+}
+.article > header > small,
+.article .meta {
+  line-height: 1.68;
+}
+.article .meta {
+  font-size: var(--small);
+  color: var(--muted);
+}
+.article > section {
+  border-top: 1px solid var(--line);
+  padding-top: 1.1rem;
+}
+.article > section > h3 {
+  margin-bottom: 0.79rem;
+}
+.article > section > .meta + h3,
+.article > section > .meta + p {
+  margin-top: 0.8rem;
+}
+.article h3 {
+  font-size: 1.075rem;
+}
+.article :where(p, .fact, .question-link) {
+  font-size: var(--regular);
+}
+.article > .buttons {
+  gap: 0.5rem 1rem;
+}
+.article > .buttons + .buttons {
+  margin-top: -0.9rem;
+}
+.article p {
+  line-height: 1.8;
+}
+.article :where(details, section, header) {
+  min-width: 0;
+}
+.article details small + p {
+  margin-top: 0.75rem;
+}
+.article details small + small {
+  margin-top: 0.3rem;
+}
+.article .evidence {
+  display: grid;
+  gap: 1.05rem;
+  margin-top: 0.85rem;
+}
+blockquote {
+  padding: 0.9rem 1.12rem;
+  border-inline-start: 3px solid var(--edge);
+  background: var(--quiet);
+  border-radius: 0 0.85rem 0.85rem 0;
+}
+.evidence blockquote {
+  min-width: 0;
+}
+.evidence blockquote > .meta {
+  margin-bottom: 0.52rem;
+  gap: 0.35rem 0.7rem;
+}
+.evidence blockquote p {
+  font-size: var(--fine);
+  line-height: 1.77;
+}
+.evidence blockquote details {
+  margin-top: 0.2rem;
+}
+.evidence blockquote details:not([open]) {
+  margin-bottom: -0.42rem;
+}
+.evidence small {
+  overflow-wrap: anywhere;
+}
+.version + .version {
+  border-top: 1px solid var(--line);
+}
+.version summary {
+  font-size: var(--regular);
+}
+.version[open] {
+  padding-bottom: 0.62rem;
+}
+.version[open] h4 {
+  margin: 0.75rem 0 0.55rem;
+}
+.version .buttons {
+  margin-top: 1rem;
+}
+.version[open] .fact {
+  margin-block: 0.55rem;
+}
+.fact {
+  display: grid;
+  gap: 1rem;
+}
+.fact > div > p {
+  font-size: var(--regular);
+}
+.fact h4 {
+  font-size: var(--fine);
+  color: var(--accent);
+  margin-bottom: 0.2rem;
+}
+.linked {
+  border-block-start: 1px solid var(--line);
+  padding-block: 1rem 0.25rem;
+  font-size: var(--regular);
+}
+.linked .meta {
+  margin-bottom: 0.63rem;
+}
+.linked .between {
+  margin-top: 0.6rem;
+}
+.counts {
+  display: grid;
+  gap: 0.45rem;
+  margin: 0;
+}
+.counts > div {
+  display: flex;
+  gap: 1rem;
+  align-items: baseline;
+  justify-content: space-between;
+  font-size: var(--regular);
+}
+.counts dt {
+  color: var(--muted);
+}
+.counts dd {
+  margin: 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.topic > header > h2 {
+  font-size: clamp(1.65rem, 2.3vw, 2rem);
+}
+.topic .chapter {
+  padding-block: 1.45rem 0.2rem;
+}
+.chapter .fact {
+  margin-block: 0.78rem;
+}
+.topic > .chapter > h3 {
+  margin: 0.2rem 0 0.5rem;
+  font-size: 1.23rem;
+  line-height: 1.5;
+}
+@media (max-width: 72rem) {
+  .browse {
+    grid-template-columns: minmax(13rem, 0.72fr) minmax(0, 1.45fr);
+  }
+  .wiki-tools .search-field {
+    max-width: none;
+  }
+}
+@media (max-width: 49rem) {
+  .browse {
+    display: block;
+  }
+  .reader > .back {
+    display: inline-flex;
+    margin-bottom: 0.4rem;
+  }
+  .explorer.selected .result-list,
+  .explorer.selected .filters,
+  .explorer:not(.selected) .reader {
+    display: none;
+  }
+  .filter-head {
+    gap: 0.62rem;
+  }
+  .filters .segments {
+    gap: 0;
+  }
+  .filters .segments button {
+    padding-inline: 0.85rem;
+  }
+  .filters .buttons {
+    gap: 0.3rem 0.5rem;
+  }
+  .wiki-tools {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .wiki-tools .search-field {
+    flex: 0 0 auto;
+  }
+  .article {
+    padding: 1.25rem;
+  }
+  .article > .buttons {
+    gap: 0.25rem 0.86rem;
+  }
+  blockquote {
+    padding: 0.8rem 0.9rem;
+  }
+  .result-list .question-link {
+    border-radius: 0;
+    padding: 1.15rem 0.2rem;
+    border-bottom: 1px solid var(--line);
+  }
+  .result-list .question-link[aria-current] {
+    background: transparent;
+    color: var(--ink);
+  }
+  .section-label {
+    margin-inline-start: 0;
+  }
+}
+@media (max-width: 24rem) {
+  .article {
+    padding: 1rem;
+  }
+  .filters .segments button {
+    padding-inline: 0.64rem;
+  }
+}
+.repeat-help {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.38rem 1rem;
+  flex-wrap: wrap;
+  font-size: var(--fine);
+  padding: 0.65rem 1rem;
+  margin: 0.4rem 0 0.8rem;
+  background: var(--tint);
+  border-radius: 1rem;
+  color: var(--emphasis);
+}
+.repeat-help > span {
+  flex: 1 1 14rem;
+}
+.repeat-help > .text {
+  margin-inline: -0.35rem;
+}
+.repeat-help dialog {
+  color: var(--ink);
+}
+.check-steps {
+  padding-left: 1.35rem;
+}
+.check-steps li + li {
+  margin-top: 0.6rem;
+}
+.check-steps li::marker {
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.directory-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 0.45rem;
+  margin-block-end: 0.65rem;
+}
+.directory-head .section-label {
+  margin-block: 0;
+}
+.directory-filter {
+  display: contents;
+}
+.directory-head .search-field {
+  grid-column: 1/-1;
+  margin-top: 0.5rem;
+  padding-inline: 0.38rem 0.26rem;
+}
+.directory-head .search-field > svg {
+  display: none;
+}
+.directory-head .search-field input {
+  padding-inline: 0.5rem 0.1rem;
+}
+.topic-index .pager {
+  margin-block: -0.15rem 0.6rem;
+  gap: 0.15rem;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  border-block: 1px solid var(--line);
+  padding-block: 0.16rem;
+}
+.topic-index .pager button.text {
+  gap: 0.24rem;
+  font-variant-numeric: tabular-nums;
+}
+.topic-index .subtext {
+  padding-inline: 0.75rem;
+}
+.topic-index > .text {
+  margin-block: 0.4rem;
+}
+.topic-index .section-label,
+.wiki-browser .topic > header h2 {
+  scroll-margin-block: 1.5rem;
+}

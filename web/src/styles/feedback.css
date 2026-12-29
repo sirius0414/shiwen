@@ -1,0 +1,91 @@
+.draft-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.9rem;
+  margin-top: 0.6rem;
+}
+.draft-tools:empty {
+  display: none;
+}
+.draft-tools .compare-row {
+  display: contents;
+}
+.draft-tools .compare-row > small {
+  flex: 1 1 100%;
+}
+.draft-tools > .feedback-trigger {
+  font-weight: 500;
+}
+.feedback-check,
+.feedback-report,
+.feedback-columns > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.feedback-report {
+  flex: 1 1 100%;
+  background: var(--raised);
+  border-radius: 1rem;
+  padding: 1.05rem 1.25rem;
+}
+.feedback-check h3,
+.feedback-report h3,
+.feedback-report h4 {
+  color: var(--accent);
+  font-size: var(--regular);
+}
+.feedback-report h3 {
+  scroll-margin-block-start: 1.5rem;
+}
+.feedback-check.stack,
+.feedback-check .feedback-columns > .stack {
+  gap: 0.7rem;
+}
+.feedback-check small,
+.feedback-report small {
+  display: block;
+}
+.feedback-finding {
+  border-top: 1px solid var(--line);
+  padding-top: 0.8rem;
+}
+.feedback-columns {
+  display: grid;
+  gap: 0.7rem 1.3rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr));
+}
+.feedback-columns .prose {
+  font-size: var(--regular);
+}
+.feedback-columns small {
+  margin-bottom: 0.25rem;
+}
+.feedback-route {
+  padding: 0.85rem 1rem;
+  background: var(--raised);
+  border-radius: 0.9rem;
+  font-size: var(--fine);
+}
+.feedback-route .row {
+  color: var(--accent);
+  font-weight: 600;
+}
+.feedback-check pre {
+  font-size: var(--fine);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.feedback-check .buttons button,
+.feedback-report .buttons button {
+  max-width: 100%;
+}
+.feedback-check .check {
+  align-items: flex-start;
+}
+.feedback-check :is(input, button):disabled {
+  cursor: default;
+}
+.feedback-receipt {
+  flex: 1 1 14rem;
+}

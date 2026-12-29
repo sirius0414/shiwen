@@ -1,0 +1,140 @@
+export const fileCatalog = {
+  fileTitle: ["创建模型目录文件", "Create a model catalog file"],
+  fileIntro: [
+    "在浏览器里新建 models.local.json。离开此设置页会清空草稿。不会上传、连接模型或更改当前配置。",
+    "Build a new models.local.json in this browser. Leaving this settings page clears the draft. Nothing is uploaded, connected or applied.",
+  ],
+  fileSafety: [
+    "请勿输入密钥、令牌、账号或密码。只用不含个人信息的名称。",
+    "Keep keys, tokens, accounts and passwords out of every field. Use nonpersonal labels.",
+  ],
+  fileCount: ["草稿 · {count} / 64 条", "Draft · {count} of 64 routes"],
+  fileAdd: ["添加模型", "Add a model"],
+  fileAppend: ["加入草稿", "Add to draft"],
+  fileEdit: ["编辑模型", "Edit model"],
+  fileUpdate: ["更新草稿", "Update draft"],
+  fileRemove: ["从草稿移除", "Remove from draft"],
+  fileRemoveInfo: [
+    "只会移除当前草稿里的这条配置，服务端和已下载的文件不受影响。",
+    "This removes only the draft entry. The server and downloaded files stay unchanged.",
+  ],
+  fileKind: ["服务类型", "Service"],
+  fileApi: ["OpenAI API · 按量计费", "OpenAI API · metered"],
+  fileKind_api: [
+    "使用 OpenAI Platform 的 Responses 或 Embeddings。请按所选模型的标准费率填写。",
+    "Use OpenAI Platform Responses or Embeddings. Enter the published rates for your model.",
+  ],
+  fileKind_compatible: [
+    "仅选择可信的 Chat Completions 或 Embeddings 兼容服务。启用前请核对下游接收方、留存和费用。",
+    "Choose a trusted Chat Completions or Embeddings service. Check downstream recipients, retention and charges before enabling it.",
+  ],
+  fileKind_plan: [
+    "需在服务端单独使用 ChatGPT 登录并同意授权。只可选文本模型，可能消耗套餐额度和已启用的额外点数。",
+    "Sign in with ChatGPT and authorize Shiwen separately on the server. Text models only. This can use plan allowances and enabled credits.",
+  ],
+  fileKind_local: [
+    "仅用于离线向量检索，固定 384 维。服务端需安装 local 可选依赖，单独备好匹配的 ONNX 模型和 tokenizer.json。",
+    "Offline vector search uses 384 dimensions. Install the optional local dependencies on the server and supply the matching ONNX model and tokenizer.json.",
+  ],
+  fileId: ["路由 ID", "Route ID"],
+  fileIdHelp: [
+    "给这条配置起一个唯一的英文代号，如 notes 或 search-2。",
+    "Use a unique label for this route, such as notes or search-2.",
+  ],
+  fileModel: ["模型 ID", "Model ID"],
+  fileModelHelp: ["填写提供方列出的准确 ID。", "Use the exact ID listed by the provider."],
+  fileLocalModel: ["离线模型", "Offline model"],
+  filePurpose: ["用途", "Use for"],
+  fileBoth: ["知识提炼与证据复核", "Extraction and evidence review"],
+  fileProfile: ["本机注册标签", "Local profile label"],
+  fileProfileHelp: [
+    "留空使用 default。同一标签共用授权，标签会在网页显示。首次登录后按可见列表核对模型 ID。",
+    "Leave blank for default. Routes with the same label share authorization. The label is visible in the app. Check the model ID after signing in.",
+  ],
+  fileAuth: ["网关验证方式", "Gateway authentication"],
+  fileSystem: ["在服务主机保存密钥", "Key stored on the server"],
+  fileNone: ["服务无需验证", "No authentication required"],
+  fileEndpoint: ["API 根地址", "API base URL"],
+  fileEndpointHelp: [
+    "填写 HTTPS 根地址，不带末尾斜线、参数或凭据。仅回环 IP 可用 HTTP。",
+    "Use an HTTPS base URL without a trailing slash, parameters or credentials. HTTP is limited to loopback IPs.",
+  ],
+  fileDirectory: ["模型相对目录", "Relative model folder"],
+  fileDirectoryHelp: [
+    "相对于 models.local.json 所在文件夹，例如 models/minilm。请勿输入本机绝对路径。",
+    "Relative to the folder containing models.local.json, for example models/minilm. Avoid absolute paths.",
+  ],
+  fileDimensions: ["向量维度", "Vector dimensions"],
+  filePrice: ["每百万 token 的价格（美元）", "USD per million tokens"],
+  filePriceHelp: [
+    "最多六位小数，确认不收费时才填 0。文件用整数微美元记录价格。",
+    "Use up to six decimal places. Enter 0 only if free. The file stores each rate in whole microdollars.",
+  ],
+  fileLimits: ["请求限制", "Request limits"],
+  fileAdvanced: ["请求限制与格式", "Request limits and format"],
+  fileInputBytes: ["最大输入字节数（UTF-8）", "Maximum input bytes (UTF-8)"],
+  fileOutputTokens: ["请求输出上限（token）", "Requested output token limit"],
+  fileFormat: ["响应格式", "Response format"],
+  fileFormatHelp: [
+    "仅在服务不支持 json_schema 时改用 json_object。回复可能漏项或无效，提供方仍可能计费。",
+    "Choose json_object only when json_schema is unsupported. Responses can be incomplete or invalid and may still incur charges.",
+  ],
+  filePreview: ["核对文件内容", "Review file contents"],
+  fileDownload: ["下载 models.local.json", "Download models.local.json"],
+  fileNext: ["下载后在服务主机完成设置", "Finish setup on the server"],
+  fileInstall: [
+    "把文件移到源码目录之外的私有文件夹，仅允许服务端用户读取。在该文件夹运行离线检查。",
+    "Move the file to a private folder outside the source tree. Restrict access to the server user. Check it offline from that folder.",
+  ],
+  fileSecretStep: [
+    "以服务端用户身份录入所需密钥或完成 ChatGPT 登录。只在提示时提供凭据。",
+    "As the server user, set any required keys or sign in with ChatGPT. Supply credentials only when prompted.",
+  ],
+  fileLocalStep: [
+    "为离线模型安装 local 可选依赖，并按相对目录放置指定模型文件。目录检查不会安装或下载模型。",
+    "Install the optional local dependencies and place the required model files in the relative folders. The catalog check downloads and installs nothing.",
+  ],
+  fileEnable: [
+    "启动或重启服务时加入以下参数。回到网页选择模型、设置预算并逐个授权来源。",
+    "Add this option when starting or restarting the server. Then choose models, set limits and authorize each source in the app.",
+  ],
+  fileIdError: [
+    "请用 1–64 个英文字母、数字、点、下划线或连字符，并以字母或数字开头。",
+    "Use 1–64 letters A–Z, digits, dots, underscores or hyphens. Start with a letter or digit.",
+  ],
+  fileDuplicate: ["草稿已有此路由 ID，请换一个。", "This route ID is already in the draft. Choose another."],
+  fileModelError: [
+    "请填写 1–160 个字符的模型 ID。以英文字母或数字开头，可含「:._/+-」中的字符。",
+    "Enter a model ID of 1–160 characters. Start with an ASCII letter or digit. Allowed punctuation includes “:._/+-”.",
+  ],
+  fileSensitive: [
+    "内容看起来像凭据。请移除敏感信息，密钥只在服务主机的专用提示中录入。",
+    "This looks like a credential. Remove sensitive text. Supply keys only at the dedicated server prompt.",
+  ],
+  filePurposeError: ["此服务不支持所选用途。", "This use is unavailable for the selected service."],
+  fileUrlError: [
+    "请核对根地址、主机名和端口。不要包含凭据、查询参数、片段、相对路径或末尾斜线。",
+    "Check the base URL, host and port. Remove credentials, query strings, fragments, relative segments and trailing slashes.",
+  ],
+  fileDirectoryError: [
+    "请填写有效的相对目录，如 models/minilm。不可指向上级目录或包含网址。",
+    "Enter a relative folder such as models/minilm. Parent folders and URLs are not allowed.",
+  ],
+  fileInputError: [
+    "请输入 256–1,000,000 的整数字节数。",
+    "Enter a whole number of bytes from 256 to 1,000,000.",
+  ],
+  fileOutputError: ["请输入 32–65,536 的整数。", "Enter a whole number from 32 to 65,536."],
+  fileDimensionError: ["请输入 1–8,192 的整数。", "Enter a whole number from 1 to 8,192."],
+  fileRateError: [
+    "请输入 0–10,000 美元的单价，最多六位小数，使用小数点。",
+    "Enter a rate from 0 to 10,000 USD with a decimal point and up to six decimal places.",
+  ],
+  filePositiveRate: ["此项 API 单价必须大于 0。", "This API rate must be greater than 0."],
+  fileLimitError: ["每个文件需含 1–64 条模型配置。", "Include 1–64 routes per file."],
+  fileBytesError: [
+    "目录文件已超过 128 KiB。请缩短字段或减少配置条目。",
+    "The catalog exceeds 128 KiB. Shorten fields or reduce the number of routes.",
+  ],
+  fileInvalidChoice: ["请重新选择。", "Choose a valid option."],
+} as const;

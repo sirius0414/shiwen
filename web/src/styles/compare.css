@@ -1,0 +1,45 @@
+.compare {
+  border-block: 1px solid var(--line);
+  padding-block: 0.5rem 0.85rem;
+}
+.compare > .between {
+  margin: 0;
+}
+.compare > h3 {
+  scroll-margin-block: 1rem;
+}
+.compare-data {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 0.75rem;
+}
+.compare-data > div {
+  background: var(--quiet);
+  border-inline-start: 3px solid var(--edge);
+  padding: 0.9rem;
+  border-radius: 0.4rem 0.85rem 0.85rem 0.4rem;
+  font-size: var(--fine);
+}
+.compare-data > div:first-child {
+  border-inline-start-color: var(--accent);
+}
+.compare-data b {
+  color: var(--muted);
+  font-size: var(--small);
+}
+.compare details[open] > :not(summary) + * {
+  margin-block-start: 0.7rem;
+}
+.compare details pre {
+  min-width: 0;
+  white-space: pre-wrap;
+}
+.link-change {
+  padding: 0.85rem 1rem;
+  background: var(--quiet);
+  border-inline-start: 3px solid var(--accent);
+  border-radius: 0.4rem 0.85rem 0.85rem 0.4rem;
+  scroll-margin-block: 1rem;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}

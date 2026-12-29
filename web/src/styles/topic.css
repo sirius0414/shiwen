@@ -1,0 +1,154 @@
+.topic-byline,
+.topic-references {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 1rem;
+}
+.topic-byline {
+  margin-top: 0.4rem;
+}
+.topic-byline small {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+}
+.topic-byline button {
+  font-size: var(--fine);
+}
+.topic-history ol {
+  list-style: none;
+  padding: 0.125rem 0 0.5rem;
+  margin: 0;
+}
+.topic-history li {
+  border-inline-start: 2px solid var(--line);
+  padding: 0 0 0.8rem 1rem;
+  font-size: var(--fine);
+}
+.topic-history li:last-child {
+  padding-bottom: 0;
+}
+.topic-history button,
+.topic-references button {
+  text-align: start;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.topic-picker label.check {
+  padding-block: 0.4rem;
+  overflow-wrap: anywhere;
+}
+.topic-picker label.check + label.check {
+  border-top: 1px solid var(--line);
+}
+.topic-picker .pager {
+  justify-content: center;
+}
+.topic-references {
+  border-top: 1px solid var(--line);
+  font-size: var(--fine);
+  padding-top: 0.3rem;
+}
+@media (max-width: 30rem) {
+  .topic-byline,
+  .topic-references {
+    gap: 0.2rem 0.65rem;
+  }
+  .topic-history li {
+    padding-inline-start: 0.7rem;
+  }
+}
+.topic-practice-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.75rem;
+}
+.topic-practice-controls label {
+  min-width: 0;
+  flex: 1 1 16rem;
+}
+.topic-practice-controls select {
+  min-width: 0;
+  max-width: 100%;
+}
+.topic-practice[open] ~ :not(dialog) {
+  display: none;
+}
+.topic-sections,
+.topic-sources,
+.topic-revision,
+.topic-attribution {
+  display: flex;
+  gap: 0.125rem 1.1rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.topic-attribution {
+  gap: 0.2rem 0.85rem;
+}
+.topic-sections button,
+.topic-sources button,
+.topic-revision button {
+  font-size: var(--fine);
+}
+.topic .topic-section > h3 {
+  color: var(--accent);
+  font-size: var(--regular);
+  margin-bottom: 0.13rem;
+  scroll-margin-top: 1.25rem;
+}
+.topic .topic-section .chapter {
+  padding-block: 0.87rem 0.14rem;
+}
+.topic .chapter + .chapter {
+  margin-top: 0.68rem;
+  border-top: 1px solid var(--line);
+  padding-top: 1.33rem;
+}
+.topic .chapter > h4 {
+  font-size: clamp(1.06rem, 1.3vw, 1.19rem);
+  line-height: 1.5;
+  margin-bottom: 0.42rem;
+}
+.topic-passage,
+.topic-note,
+.topic .chapter > .subtext {
+  margin-block: 0.72rem 0.3rem;
+}
+.topic-prior {
+  margin-bottom: 0.45rem;
+}
+.topic-note {
+  border-inline-start: 3px solid var(--accent);
+  background: var(--quiet);
+  padding: 0.68rem 0.95rem;
+  border-radius: 0 0.7rem 0.7rem 0;
+}
+.topic-passage dl {
+  display: grid;
+  gap: 0.62rem;
+  margin: 0.6rem 0 0;
+  padding-inline-start: 0.84rem;
+  border-inline-start: 2px solid var(--line);
+}
+.topic-passage dt,
+.topic-note strong {
+  color: var(--muted);
+  font-weight: 600;
+  font-size: var(--fine);
+}
+.topic-passage dd {
+  margin: 0;
+}
+.topic-sources {
+  justify-content: space-between;
+}
+.topic-sections button,
+.topic-sources button {
+  min-inline-size: 0;
+  text-align: start;
+  white-space: normal;
+}

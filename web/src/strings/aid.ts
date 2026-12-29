@@ -1,0 +1,135 @@
+export const aid = {
+  aid_forgot: ["回忆这条知识", "Try a quick recall"],
+  aid_not_understood: ["分步梳理依据", "Work through the reasoning"],
+  aid_application: ["试一道应用题", "Try an application question"],
+  aid_obsolete: ["核对版本变化", "Check version changes"],
+  aid_scenario: ["比较适用条件", "Compare conditions"],
+  aid_confirm: ["核对上次依据", "Check the earlier evidence"],
+  aid_procedure: ["整理成速查", "Make a quick reference"],
+  aid_prerequisite: ["找出前置概念", "Look for a prerequisite"],
+  aid_deeper: ["检查追问中的新条件", "Check the follow-up conditions"],
+  whyAid_forgot: [
+    "先试着自己回忆。只有主动自评才会改变学习记录。",
+    "Try recalling it first. Only a grade you choose changes your review schedule.",
+  ],
+  whyAid_not_understood: [
+    "先确认前提，再找出结论依赖的那一步。试着用自己的例子解释原因。",
+    "Start with the premises. Identify the step that leads to the conclusion, then explain it with your own example.",
+  ],
+  whyAid_application: [
+    "先辨认场景中的条件，再说明选择方案的理由。题型取决于可用依据。",
+    "Identify the conditions before choosing an approach. The available evidence determines the exercise format.",
+  ],
+  whyAid_obsolete: [
+    "请核对当时的日期和版本。新的提问并不意味着原结论已经失效。",
+    "Check the dates and versions before deciding whether the earlier conclusion still applies.",
+  ],
+  whyAid_scenario: [
+    "对照环境和限制，只沿用本次仍然成立的条件。",
+    "Compare environments and limits. Reuse only the conditions that still hold.",
+  ],
+  whyAid_confirm: ["直接核对记录，无需自测。", "Check the record without starting a test."],
+  whyAid_procedure: [
+    "先核对使用条件，逐步检查预期结果。历史文字只用于查阅。",
+    "Check the conditions, then verify each step and expected result. Historical text is for reference only.",
+  ],
+  whyAid_prerequisite: [
+    "先看看之前的回答依赖什么。重问不能证明基础不足。",
+    "Check what the answer depends on. Asking again doesn’t establish a knowledge gap.",
+  ],
+  whyAid_deeper: [
+    "检查追问补充了哪些限制和依据。",
+    "Check what the follow-up adds to the conditions and evidence.",
+  ],
+  uncertainPair: [
+    "这次提问还不能确定对应哪一条知识。请回到原问题核对。",
+    "The exact knowledge entry is unclear. Check the original question first.",
+  ],
+  unverifiedPair: [
+    "缺少经过核对的对应版本。请回看原始记录。",
+    "There’s no confirmed version for this question. Check the source record.",
+  ],
+  noAssumption: ["记录中没有明确说明。", "The record doesn’t specify this."],
+  openPrimary: ["查看原问题", "Open source question"],
+  openComparedVersion: ["查看该版本与证据", "Open this version and its evidence"],
+  checkConditions: ["先确认适用条件", "Check the conditions first"],
+  checkReason: ["再找出推理依据", "Find the reasoning"],
+  checkLimit: ["最后核对例外", "Check exceptions"],
+  checkFoundation: ["待验证的前置概念", "Prerequisite to check"],
+  noFoundation: [
+    "没有已确认的前置关联。先核对适用条件，必要时在知识详情中补充前置关系。",
+    "No confirmed prerequisite link yet. Check the conditions first. You can add a prerequisite in the entry.",
+  ],
+  quickPremise: ["前提", "Prerequisites"],
+  quickSteps: ["步骤", "Steps"],
+  quickCheck: ["检查结果", "Checks and expected results"],
+  quickNote: ["速查批注", "Quick reference note"],
+  quickBlank: [
+    "从已核对的记录整理步骤。保留原批注，不运行任何历史命令。",
+    "Write the steps from verified records. Existing notes are preserved. No historical commands are run.",
+  ],
+  quickSave: ["保存批注并设为仅供查阅", "Save note for reference only"],
+  quickEffect: [
+    "保存后停止为此条目安排新题，不改动已有成绩。",
+    "Saving stops new exercises for this entry. Existing grades remain.",
+  ],
+  quickChanged: [
+    "条目或批注已经更改。请关闭并重新核对。",
+    "The entry or note changed. Close this window and check again.",
+  ],
+  removeSplits: ["将删除 {n} 条拆分记录。", "Split records to remove · {n}"],
+  detachSplits: [
+    "{n} 条拆分记录将断开原引用，保留独立身份。",
+    "Split records that keep their own identity after losing the old link · {n}",
+  ],
+  stale_preview: [
+    "资料已有变化或预览已过期。请重新核对。",
+    "The information changed or the preview expired. Review it again.",
+  ],
+  splitPreview: ["预览拆分知识", "Preview splitting this entry"],
+  splitHistory: ["查看已拆分的知识", "View split entries"],
+  splitIndependent: [
+    "拆分与原因反馈分别保存。撤销反馈不会自动合并条目。",
+    "Splits are independent of feedback. Undoing a match decision won’t merge entries.",
+  ],
+  splitProtected: [
+    "历史成绩和待答题保留在原条目。新条目需要核对，通过前不会进入复习。",
+    "Past grades and pending questions stay with the original entry. The new entry needs confirmation before practice.",
+  ],
+  splitOriginal: ["保留在原条目", "Keep with the original entry"],
+  splitEarlier: ["移出上次提问", "Move the earlier question"],
+  splitLater: ["移出这次提问", "Move the current question"],
+  splitScopeLabel: ["新场景或区分说明", "New context or distinction"],
+  splitRemaining: ["剩余来源", "Sources left"],
+  splitGrades: ["保留成绩", "Grades retained"],
+  splitWaiting: ["保留待答题", "Pending questions retained"],
+  splitApply: ["创建独立条目", "Create a separate entry"],
+  splitEmpty: [
+    "两次提问没有可安全拆出的共同条目。你仍可单独核对各自的证据。",
+    "No shared entry can be split safely. You can still check each question’s evidence.",
+  ],
+  splitReview: ["查看分出的条目", "Check the separate entry"],
+  splitOriginalLink: ["查看原条目", "Open original entry"],
+  splitUndo: ["撤销拆分", "Undo split"],
+  splitConfirmUndo: ["确认将资料归回原条目", "Confirm return to original entry"],
+  splitLocked: [
+    "条目已有变动，无法自动合回。",
+    "The entries have changed and can’t be merged back automatically.",
+  ],
+  splitNoOriginal: [
+    "原条目已不可用。该条目将保留独立身份。",
+    "The original entry is unavailable. This entry remains separate.",
+  ],
+  different_scope_required: [
+    "请填写与原条目不同的适用场景或区分说明。",
+    "Use a distinct context or explanation for the separate entry.",
+  ],
+  split_changed: [
+    "条目已经变动。重新核对拆分结果后再继续。",
+    "The entry changed. Check the split again before continuing.",
+  ],
+  wrongSaved: [
+    "已解除关联。若知识被错误合并，可在提问详情预览拆分。",
+    "Match removed. If entries were merged incorrectly, preview a split in question details.",
+  ],
+} as const;
