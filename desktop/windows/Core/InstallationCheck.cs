@@ -82,7 +82,7 @@ internal static class InstallationCheck
         }
     }
 
-    internal static void Isolate(ProcessStartInfo info, string testHome)
+    internal static void IsolateEnvironment(ProcessStartInfo info, string testHome)
     {
         foreach (string key in info.Environment.Keys.ToArray())
         {
@@ -92,6 +92,11 @@ internal static class InstallationCheck
         foreach (string name in new[] { "HOME", "APPDATA", "LOCALAPPDATA", "USERPROFILE", "TEMP", "TMP", "TMPDIR" })
             info.Environment[name] = testHome;
         info.Environment["PYTHON_KEYRING_BACKEND"] = "keyring.backends.fail.Keyring";
+    }
+
+    internal static void Isolate(ProcessStartInfo info, string testHome)
+    {
+        IsolateEnvironment(info, testHome);
         info.WorkingDirectory = testHome;
         info.ArgumentList.Add("--state");
         info.ArgumentList.Add(Path.Combine(testHome, "empty"));

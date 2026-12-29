@@ -32,12 +32,17 @@ class Installer(unittest.TestCase):
         cls.addClassCleanup(tmp.cleanup)
         cls.scratch = Path(tmp.name).resolve()
         exe = cls.scratch / "program"
+        arch = os.uname().machine
         subprocess.run(
-            ["clang", "-x", "c", "-", "-o", exe],
+            ["clang", "-target", f"{arch}-apple-macosx13.0", "-x", "c", "-", "-o", exe],
             check=True,
             input=b"int main(void) {return 0;}",
             env={"PATH": os.confstr("CS_PATH"), "HOME": tmp.name, "TMPDIR": tmp.name},
         )
+        # Check the actual Mach-O slice, even when the runner's default compiler target differs.
+        if arch.encode() not in cls.mod.run("lipo", "-archs", exe).split():
+            raise AssertionError("Test executable does not match the host architecture")
+        cls.mod.run("lipo", "-verify_arch", arch, exe)
         cls.zips = {}
         for label in ("1", "2", "3", "other", "tampered"):
             app = cls.scratch / cls.mod.NAME

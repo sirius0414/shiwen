@@ -65,7 +65,10 @@ async function previewed(page) {
 }
 async function allow(page) {
   await previewed(page);
-  await modal(page).getByRole("checkbox").press("Space");
+  const consent = modal(page).getByRole("checkbox");
+  await consent.press("Space");
+  await expect(consent).toBeChecked();
+  await expect(submit(page)).toBeEnabled();
   await submit(page).press("Enter");
 }
 async function audit(page) {
@@ -438,13 +441,13 @@ test("keeps an in-flight check read-only while a reservation appears", async ({ 
     await route.fulfill({ json: receipt });
   });
   await enter(page);
-  await allow(page);
-  await expect(modal(page)).toContainText("Checking the reply");
-  Object.assign(item, {
-    answer_checkable: false,
-    answer_check_blocked: "unknown_usage",
-  });
   try {
+    await allow(page);
+    await expect(modal(page)).toContainText("Checking the reply");
+    Object.assign(item, {
+      answer_checkable: false,
+      answer_check_blocked: "unknown_usage",
+    });
     await reread(page);
     await expect(modal(page)).toHaveCount(0);
     await expect(button(page)).toHaveCount(0);

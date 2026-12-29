@@ -51,6 +51,7 @@ internal static partial class Program
             ("unconfirmed stop and restart", StopRecovery),
             ("independent stop permissions", StopPermissions),
             ("interrupted stop and competing process", StopInterruption),
+            ("stop fixture cleanup preserves failures", StopFixtureCleanup),
             ("stop storage unavailable", StopFailure),
             ("single flight", Serialization),
             ("pause and stop", PauseAndStop),
@@ -69,14 +70,16 @@ internal static partial class Program
             catch (Exception error)
             {
                 failed++;
-                Console.WriteLine($"FAIL {test.Name} ({error.GetType().Name})");
-                if (error is IOException)
+                IEnumerable<Exception> causes = error is AggregateException group
+                    ? group.Flatten().InnerExceptions : [error];
+                foreach (Exception cause in causes)
                 {
-                    // Report only the code and test line, never the I/O message or a local path.
-                    var frame = new StackTrace(error, true).GetFrames().FirstOrDefault(f =>
+                    Console.WriteLine($"FAIL {test.Name} ({cause.GetType().Name})");
+                    // The code and line distinguish setup, checks and cleanup without exposing paths.
+                    var frame = new StackTrace(cause, true).GetFrames().FirstOrDefault(f =>
                         f.GetMethod()?.DeclaringType?.Assembly == typeof(Program).Assembly &&
                         f.GetFileLineNumber() != 0);
-                    Console.WriteLine($"I/O 0x{error.HResult:X8} at source line {frame?.GetFileLineNumber()}");
+                    Console.WriteLine($"0x{cause.HResult:X8} at source line {frame?.GetFileLineNumber()}");
                 }
             }
         }

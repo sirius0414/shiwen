@@ -114,56 +114,126 @@ internal static partial class Program
         return 3;
     }
 
+    private const int SharingViolation = unchecked((int)0x80070020);
+
+    // A cleanup failure must not replace a failed assertion or an earlier I/O failure.
+    private static async Task WithCleanup(Func<Task> run, Func<Task> cleanup)
+    {
+        try { await run(); }
+        catch (Exception original)
+        {
+            try { await cleanup(); }
+            catch (Exception secondary) { throw new AggregateException(original, secondary); }
+            throw;
+        }
+        await cleanup();
+    }
+
+    // Only for this fixture after forced termination. Never retry a live competitor,
+    // marker validation, a sharing violation on another platform, or an access denial.
+    private static async Task AfterExit(Action operation)
+    {
+        for (int attempt = 0; ; ++attempt)
+        {
+            try { operation(); return; }
+            catch (IOException error) when (OperatingSystem.IsWindows() &&
+                error.HResult == SharingViolation && attempt < 7)
+            {
+                await Task.Delay(15 << attempt); // 1.905 s total, no delay when uncontended
+            }
+        }
+    }
+
     private static async Task StopInterruption()
     {
-        var root = Directory.CreateTempSubdirectory("shiwen-stop-");
-        try
+        var home = Directory.CreateTempSubdirectory("shiwen-stop-");
+        await WithCleanup(() => InterruptAndReopen(home),
+            () => AfterExit(() => home.Delete(recursive: true)));
+    }
+
+    private static async Task InterruptAndReopen(DirectoryInfo home)
+    {
+        var root = home.CreateSubdirectory("shiwen-stop-state");
+        string control = Path.Combine(root.FullName, "Shiwen", "Tray");
+        var start = new ProcessStartInfo(TestExecutable)
         {
-            var start = new ProcessStartInfo(TestExecutable)
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            WorkingDirectory = AppContext.BaseDirectory
+        };
+        InstallationCheck.IsolateEnvironment(start, home.FullName);
+        start.ArgumentList.Add("--pending-fixture");
+        start.Environment["SHIWEN_STOP_FIXTURE"] = root.FullName;
+        using (var child = Process.Start(start) ?? throw new InvalidOperationException())
+        {
+            IDisposable? job = null;
+            await WithCleanup(async () =>
             {
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                // The child must not hold its disposable state directory as its Windows cwd.
-                WorkingDirectory = AppContext.BaseDirectory
-            };
-            start.ArgumentList.Add("--pending-fixture");
-            start.Environment["SHIWEN_STOP_FIXTURE"] = root.FullName;
-            using (var child = Process.Start(start) ?? throw new InvalidOperationException())
-            using (var output = child.StandardOutput)
-            {
+                job = Attach(child);
+                using var output = child.StandardOutput;
+                Check(await output.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10))
+                    == "awaiting-confirmation");
+                Check(File.Exists(Path.Combine(control, "pause.pending")));
+                Check(File.Exists(Path.Combine(control, "background.pending")));
                 try
                 {
-                    Check(await output.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10))
-                        == "awaiting-confirmation");
-                    string control = Path.Combine(root.FullName, "Shiwen", "Tray");
-                    Check(File.Exists(Path.Combine(control, "pause.pending")));
-                    Check(File.Exists(Path.Combine(control, "background.pending")));
-                    try
-                    {
-                        using var other = new SyncStops(root.FullName);
-                        throw new InvalidOperationException();
-                    }
-                    catch (IOException error) when (!OperatingSystem.IsWindows() ||
-                        error.HResult == unchecked((int)0x80070020)) { } // ERROR_SHARING_VIOLATION
-                    Check(!child.HasExited);
+                    using var other = new SyncStops(root.FullName);
+                    throw new InvalidOperationException();
                 }
-                finally
+                catch (IOException error) when (!OperatingSystem.IsWindows() ||
+                    error.HResult == SharingViolation) { }
+                Check(!child.HasExited);
+            }, async () =>
+            {
+                using (job)
                 {
-                    if (!child.HasExited) child.Kill();
-                    await child.WaitForExitAsync();
+                    if (!child.HasExited) child.Kill(entireProcessTree: true);
+                    await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
                 }
-            }
-            using var reopened = new SyncStops(root.FullName);
-            var collector = new Simulated((_, _) => Task.FromResult(State()));
-            using var sync = new SyncCoordinator(collector, reopened);
-            await sync.RunAsync(Command.Status());
-            Check(!sync.CanTick && !sync.CanSync && reopened.Pending == SyncStop.Both);
-            await sync.RunAsync(Command.Pause(false));
-            Check(!sync.CanTick && sync.CanSync && reopened.Pending == SyncStop.Background);
-            await sync.RunAsync(Command.AllowBackground(true));
-            Check(sync.CanTick && reopened.Pending == SyncStop.None);
+            });
         }
-        finally { root.Delete(recursive: true); }
+
+        // Confirm the actual lease is available before testing the production restart path.
+        // Open the existing file only. A missing or damaged lock must fail the test.
+        await AfterExit(() =>
+        {
+            using var lease = File.Open(Path.Combine(control, "instance.lock"), FileMode.Open,
+                FileAccess.ReadWrite, FileShare.None);
+            Check(lease.Length == 0);
+        });
+        using var reopened = new SyncStops(root.FullName);
+        var collector = new Simulated((_, _) => Task.FromResult(State()));
+        using var sync = new SyncCoordinator(collector, reopened);
+        await sync.RunAsync(Command.Status());
+        Check(!sync.CanTick && !sync.CanSync && reopened.Pending == SyncStop.Both);
+        await sync.RunAsync(Command.Pause(false));
+        Check(!sync.CanTick && sync.CanSync && reopened.Pending == SyncStop.Background);
+        await sync.RunAsync(Command.AllowBackground(true));
+        Check(sync.CanTick && reopened.Pending == SyncStop.None);
+    }
+
+    private static async Task StopFixtureCleanup()
+    {
+        var cause = new InvalidOperationException();
+        var cleanup = new IOException();
+        int calls = 0;
+        try
+        {
+            await WithCleanup(() => Task.FromException(cause),
+                () => AfterExit(() => { ++calls; throw cleanup; }));
+            throw new InvalidOperationException();
+        }
+        catch (AggregateException errors)
+        {
+            Check(calls == 1 && errors.InnerExceptions.SequenceEqual([cause, cleanup]));
+        }
+        if (!OperatingSystem.IsWindows()) return;
+        int attempts = 0;
+        await AfterExit(() =>
+        {
+            if (++attempts == 1) throw new IOException("fixture", SharingViolation);
+        });
+        Check(attempts == 2);
     }
 
     private static async Task StopFailure()
