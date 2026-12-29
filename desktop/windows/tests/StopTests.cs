@@ -123,26 +123,35 @@ internal static partial class Program
             {
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
-                WorkingDirectory = root.FullName
+                // The child must not hold its disposable state directory as its Windows cwd.
+                WorkingDirectory = AppContext.BaseDirectory
             };
             start.ArgumentList.Add("--pending-fixture");
             start.Environment["SHIWEN_STOP_FIXTURE"] = root.FullName;
-            using var child = Process.Start(start) ?? throw new InvalidOperationException();
-            try
+            using (var child = Process.Start(start) ?? throw new InvalidOperationException())
+            using (var output = child.StandardOutput)
             {
-                Check(await child.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10))
-                    == "awaiting-confirmation");
                 try
                 {
-                    using var other = new SyncStops(root.FullName);
-                    throw new InvalidOperationException();
+                    Check(await output.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10))
+                        == "awaiting-confirmation");
+                    string control = Path.Combine(root.FullName, "Shiwen", "Tray");
+                    Check(File.Exists(Path.Combine(control, "pause.pending")));
+                    Check(File.Exists(Path.Combine(control, "background.pending")));
+                    try
+                    {
+                        using var other = new SyncStops(root.FullName);
+                        throw new InvalidOperationException();
+                    }
+                    catch (IOException error) when (!OperatingSystem.IsWindows() ||
+                        error.HResult == unchecked((int)0x80070020)) { } // ERROR_SHARING_VIOLATION
+                    Check(!child.HasExited);
                 }
-                catch (IOException) { }
-            }
-            finally
-            {
-                if (!child.HasExited) child.Kill();
-                await child.WaitForExitAsync();
+                finally
+                {
+                    if (!child.HasExited) child.Kill();
+                    await child.WaitForExitAsync();
+                }
             }
             using var reopened = new SyncStops(root.FullName);
             var collector = new Simulated((_, _) => Task.FromResult(State()));

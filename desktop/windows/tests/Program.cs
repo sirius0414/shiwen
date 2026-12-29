@@ -70,6 +70,14 @@ internal static partial class Program
             {
                 failed++;
                 Console.WriteLine($"FAIL {test.Name} ({error.GetType().Name})");
+                if (error is IOException)
+                {
+                    // Report only the code and test line, never the I/O message or a local path.
+                    var frame = new StackTrace(error, true).GetFrames().FirstOrDefault(f =>
+                        f.GetMethod()?.DeclaringType?.Assembly == typeof(Program).Assembly &&
+                        f.GetFileLineNumber() != 0);
+                    Console.WriteLine($"I/O 0x{error.HResult:X8} at source line {frame?.GetFileLineNumber()}");
+                }
             }
         }
         return failed == 0 ? 0 : 1;

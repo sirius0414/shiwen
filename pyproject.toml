@@ -57,6 +57,10 @@ line-length = 104
 [tool.ruff.lint]
 extend-select = ["I", "UP", "B", "C4", "RUF100"]
 
+[tool.ruff.lint.isort]
+# Resolve the sibling packaging module consistently with or without a build directory.
+known-first-party = ["build"]
+
 [project.optional-dependencies]
 client = ["mcp>=1.30,<2"]
 vectors = ["numpy>=2.2,<3"]

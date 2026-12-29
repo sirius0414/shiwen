@@ -64,18 +64,21 @@ for (const locale of ["zh-CN", "en"]) {
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth - innerWidth),
       ).toBeLessThanOrEqual(1);
-      for (const [code, words] of Object.entries(issues)) {
+      async function showIssue(code) {
+        await expect(refresh).toBeEnabled();
         backup.error = code;
-        await refresh.press("Enter");
+        await Promise.all([page.waitForResponse("**/api/settings"), refresh.press("Enter")]);
+        await settle(page);
+      }
+      for (const [code, words] of Object.entries(issues)) {
+        await showIssue(code);
         await expect(warning).toContainText(words[zh ? 0 : 1]);
         await expect(section).not.toContainText(code);
         if (code === "backup_cleanup")
           await expect(section).toContainText(zh ? "清理未完成" : "Cleanup incomplete");
       }
       for (const code of ["unrecognized diagnostic", "constructor", "__proto__", "cancel", null]) {
-        backup.error = code;
-        await refresh.press("Enter");
-        await settle(page);
+        await showIssue(code);
         await expect(warning).toContainText(zh ? "无法确定上次备份的结果" : "last backup outcome is unclear");
         if (code) await expect(warning).not.toContainText(code);
       }
