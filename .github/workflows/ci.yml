@@ -1,0 +1,134 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main, 'ci/**']
+  merge_group:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  python:
+    name: Python ${{ matrix.python }} / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            python: '3.12'
+          - os: macos-26
+            python: '3.14'
+          - os: windows-2025
+            python: '3.14'
+    env:
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: '0.9.27'
+          python-version: ${{ matrix.python }}
+          enable-cache: false
+      - name: Install locked dependencies
+        run: uv sync --locked --all-extras
+      - name: Check Python and deployment scripts
+        if: runner.os == 'Linux'
+        run: |
+          uv run --no-sync ruff check .
+          uv run --no-sync ruff format --check .
+          sh -n server/nas/deploy.sh
+          sh -n server/nas/proxy/tunnel.sh
+          uv run --no-sync python -m py_compile server/nas/proxy/start
+      - name: Run the full service and collector suite
+        if: runner.os == 'Linux'
+        run: uv run --no-sync python -m pytest
+      - name: Check native file handling and sync
+        if: runner.os != 'Linux'
+        run: >-
+          uv run --no-sync python -m pytest
+          tests/test_pytest_workspace.py tests/test_ownership.py
+          tests/test_client_state.py tests/test_client_desktop.py
+          tests/test_client_sync.py tests/test_client_replay.py
+          tests/test_codex_protocol.py tests/test_codex_reader.py
+          tests/test_server_start.py tests/test_end_to_end.py
+      - name: Verify macOS integrity checks
+        if: runner.os == 'macOS'
+        run: uv run --no-sync python -m pytest server/macos/tests
+      - name: Build and test the menu bar client with a disposable collector
+        if: runner.os == 'macOS'
+        run: desktop/macos/test.sh
+      - name: Verify Windows portable runtime contracts
+        if: runner.os == 'Windows'
+        run: uv run --no-sync python -m pytest server/windows/tests
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        if: runner.os == 'Windows'
+        with:
+          dotnet-version: '10.0.405'
+      - name: Compile the Windows tray client
+        if: runner.os == 'Windows'
+        run: dotnet build desktop/windows/Shiwen.Tray.csproj -c Release -r win-x64
+      - name: Run tray client tests
+        if: runner.os == 'Windows'
+        run: dotnet run --project desktop/windows/tests/Shiwen.Tray.Tests.csproj -c Release
+
+  web:
+    name: Web / ${{ matrix.browser }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Check formatting, types and translations
+        if: matrix.browser == 'chromium'
+        run: |
+          ./node_modules/.bin/prettier --check src test index.html playwright.config.mjs vite.config.ts package.json tsconfig.json
+          npm test
+      - run: npm run build
+      - name: Install the matching browser and run its suite
+        env:
+          BROWSER: ${{ matrix.browser }}
+        run: |
+          ./node_modules/.bin/playwright install --with-deps "$BROWSER"
+          ./node_modules/.bin/playwright test --project="$BROWSER" --workers=2 --retries=0
+
+  gate:
+    name: CI gate
+    needs: [python, web]
+    if: always()
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Require every matrix job to pass
+        env:
+          PYTHON_RESULT: ${{ needs.python.result }}
+          WEB_RESULT: ${{ needs.web.result }}
+        run: |
+          test "$PYTHON_RESULT" = success
+          test "$WEB_RESULT" = success
