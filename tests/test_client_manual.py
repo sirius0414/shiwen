@@ -32,6 +32,23 @@ from shiwen.contracts import ScopePatch
 from shiwen.db import val
 
 
+@pytest.mark.parametrize("reason", ["codex_incomplete", "codex_partial"])
+def test_partial_reread_is_not_reported_as_a_broken_codex_connection(reason):
+    # Replaying a window with only duplicates must preserve its coverage warning.
+    for count in (0, 2):
+        duplicate = Result("demo", "partial", duplicates=count, reason=reason)
+        assert desktop._outcome([duplicate]) == "partial"
+        assert not duplicate.complete and duplicate.through is None
+    for lang in ("en", "zh-CN"):
+        ui = Language.select(lang)
+        text = ui.message(reason)
+        assert text != ui.message("codex_unavailable") and reason not in text
+        assert ui.message("codex_unrecognized") == ui.message("codex_unavailable")
+    assert (
+        desktop._outcome([Result("demo", "offline", reason="codex_connection")]) == "codex_unavailable"
+    )
+
+
 @pytest.fixture
 def library(tmp_path, monkeypatch, capsys):
     service = Service(tmp_path)

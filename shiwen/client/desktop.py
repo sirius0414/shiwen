@@ -71,6 +71,8 @@ _CODES_FROM_CORE = {
     "platform_unavailable": "unsupported",
     "identity_unavailable": "codex_unavailable",
     "identity_changed": "grant_changed",
+    "codex_incomplete": "partial",
+    "codex_partial": "partial",
     "vault_unavailable": "storage",
     "unsafe_folder": "storage",
     "invalid_state": "storage",

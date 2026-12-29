@@ -216,7 +216,10 @@ struct Copy {
                 "此来源暂不支持自动读取。请在网页检查来源状态。",
                 "This source doesn’t support automatic collection. Check its status on the web.")
         case "partial":
-            self("仍有内容未同步。请在网页查看来源详情并重试。", "Sync is incomplete. Review source details on the web and retry.")
+            self(
+                "尚未查全。已收到的内容可在网页的“提问记录”中查看，详情见“来源与覆盖”。",
+                "Scan incomplete. Check Questions on the web for received messages and Sources & coverage for details."
+            )
         case "invalid_project":
             self(
                 "请先绑定获准的个人 Codex 目录，侧边会话还需绑定主项目。",

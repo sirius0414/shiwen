@@ -23,6 +23,9 @@ compile() {
 }
 
 compile Tests/Fixture.swift -o "$scratch/collector/shiwen-client"
+# Intel toolchains can emit an unsigned Mach-O. Sign only this disposable fixture.
+isolated codesign --force --sign - --timestamp=none "$scratch/collector/shiwen-client"
+isolated codesign --verify --strict "$scratch/collector/shiwen-client"
 ./build.sh "$scratch/collector" "$scratch/output"
 cp ../../web/public/mark.svg "$scratch"
 compile Sources/CodexCLI.swift Sources/Collector.swift Sources/Copy.swift Sources/Desktop.swift Sources/MenuController.swift \

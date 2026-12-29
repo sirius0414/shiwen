@@ -83,6 +83,14 @@ _MESSAGES = {
         "无法核对本机 Codex。请检查版本和账号。",
         "Cannot verify Codex. Check its version and account.",
     ),
+    "codex_incomplete": (
+        "有对话尚未结束、已中断或内容不全。已收到的提问会保留，未完成的回答不会作为完整答案收录。",
+        "A turn is unfinished, interrupted or incomplete. Received questions are kept. Partial replies are not treated as final answers.",
+    ),
+    "codex_partial": (
+        "未能核实全部 Codex 会话。可在提问记录查看已收到的内容，稍后补查。",
+        "Some Codex threads could not be verified. Check Questions for received messages and scan again later.",
+    ),
     "identity_changed": (
         "账号、工作区或目录与绑定不符。请核对来源。",
         "The account, workspace or folder differs from the binding. Check the source.",
@@ -272,7 +280,7 @@ class Language:
         return zh if self.code == "zh-CN" else en
 
     def message(self, code: str) -> str:
-        if code.startswith("codex_"):
+        if code.startswith("codex_") and code not in _MESSAGES:
             code = "codex_unavailable"
         return self(*_MESSAGES.get(_ALIASES.get(code, code), _MESSAGES["rejected"]))
 

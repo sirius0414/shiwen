@@ -90,7 +90,7 @@ export const common = {
   offline: ["连接中断", "Disconnected"],
   lastSync: ["上次采集", "Last capture"],
   snapshotOnly: ["当前仅有导入快照", "Imported snapshots only"],
-  noSync: ["尚无成功采集记录", "No successful captures yet"],
+  noSync: ["尚无完整检查记录", "No complete scan yet"],
   approximateTime: ["约 {time}", "Approx. {time}"],
   unknownTime: ["时间待确认", "Time unknown"],
   beijing: ["北京时间", "Beijing time"],

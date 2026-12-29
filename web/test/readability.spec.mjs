@@ -27,6 +27,28 @@ async function audit(page) {
   expect(scan.violations.map((issue) => issue.id)).toEqual([]);
 }
 
+for (const [reason, english, chinese] of [
+  ["codex_incomplete", "Received questions are kept", "已收到的提问会保留"],
+  ["codex_partial", "Check Questions for received messages", "可在提问记录查看已收到的内容"],
+]) {
+  test("explains incomplete Codex coverage in both languages for " + reason, async ({ page, library }) => {
+    const data = archive(library, "codex");
+    Object.assign(data.coverage[0], { reason, last_success: null });
+    await openPage(page);
+    await selectPage(page, "settings");
+    const coverage = page.locator(".coverage article").first();
+    await expect(coverage).toContainText("No complete scan yet");
+    await expect(coverage).toContainText(english);
+    await expect(coverage).not.toContainText(reason);
+    await page.locator(".head-tools .lang").press("Enter");
+    await expect(coverage).toContainText("尚无完整检查记录");
+    await expect(coverage).toContainText(chinese);
+    await expect(coverage).not.toContainText(reason);
+    await checkPage(page);
+    expect(library.requests.some((r) => r.key.includes("/backfill"))).toBe(false);
+  });
+}
+
 test("does not offer a date check or count pairing as a history reader for a saved Chat source", async ({
   page,
   library,

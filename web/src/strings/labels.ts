@@ -31,6 +31,14 @@ export const labels = {
     "Check background permissions on the desktop and server",
   ],
   codex_unavailable: ["无法连接本机 Codex", "Codex is unavailable on this desktop"],
+  codex_incomplete: [
+    "有对话尚未结束、已中断或内容不全。已收到的提问会保留，未完成的回答不会作为完整答案收录。",
+    "A turn is unfinished, interrupted or incomplete. Received questions are kept. Partial replies are not treated as final answers.",
+  ],
+  codex_partial: [
+    "未能核实全部 Codex 会话。可在提问记录查看已收到的内容，稍后补查。",
+    "Some Codex threads could not be verified. Check Questions for received messages and scan again later.",
+  ],
   context_reference: ["指代不明", "Unclear reference"],
   context_correction: ["用户更正", "User correction"],
   context_qualification: ["补充前提", "Additional condition"],
