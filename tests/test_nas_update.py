@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import runpy
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -221,8 +222,8 @@ def context(monkeypatch):
     engine = Engine(m)
     monkeypatch.setitem(m.snapshot.__globals__, "docker", engine)
 
-    def restore(image, name):
-        assert image == J and name == BACKUP
+    def restore(image, cid, name, digest):
+        assert (image, cid, name, digest) == (J, OLD, BACKUP, DIGEST)
         assert engine.names == {m.ACTIVE: OLD} and engine.active[OLD] == "running"
         engine.fail("restore")
 
@@ -319,34 +320,77 @@ def test_recheck_export_after_interactive_restore(context, monkeypatch):
     assert e.active[OLD] == "running" and not e.operations
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Linux NAS file ownership")
 def test_recovery_check_is_interactive_and_read_only(context, monkeypatch):
     m, _ = context
     calls = []
+    paths = []
+    ciphertext = b"SHIWEN\x01" + b"x" * 64
+    digest = hashlib.sha256(ciphertext).hexdigest()
 
     def probe(args, **opts):
         calls.append(args)
+        if "exec" in args:
+            assert args[-3:] == [OLD, "cat", "/state/private/" + BACKUP]
+            assert opts["stdin"] == subprocess.DEVNULL
+            stream = opts["stdout"]
+            paths.append(Path(stream.name))
+            os.write(stream.fileno(), ciphertext)
+            return SimpleNamespace(returncode=0)
         assert opts == {"check": False, "timeout": 3600}
+        snapshot = paths[-1]
+        assert snapshot.read_bytes() == ciphertext
+        assert snapshot.stat().st_mode & 0o777 == 0o400
+        assert snapshot.parent.stat().st_mode & 0o777 == 0o700
+        assert not args[args.index("--user") + 1].startswith("0:")
         return SimpleNamespace(returncode=1)
 
     monkeypatch.setattr(subprocess, "run", probe)
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: False))
     with pytest.raises(m.Failed, match="terminal"):
-        m.rehearse(J, BACKUP)
+        m.rehearse(J, OLD, BACKUP, digest)
     assert not calls
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
     monkeypatch.setattr(
         sys, "stdout", SimpleNamespace(isatty=lambda: True, write=lambda _: None, flush=lambda: None)
     )
+    with pytest.raises(m.Failed, match="Snapshot digest mismatch"):
+        m.rehearse(J, OLD, BACKUP, DIGEST)
+    assert len(calls) == 1 and not paths[0].parent.exists()
     with pytest.raises(m.Failed, match="Restore check failed"):
-        m.rehearse(J, BACKUP)
-    (cmd,) = calls
+        m.rehearse(J, OLD, BACKUP, digest)
+    assert len(calls) == 3 and not paths[-1].parent.exists()
+    cmd = calls[-1]
     assert "--read-only" in cmd and cmd[cmd.index("--network") + 1] == "none"
-    assert (
-        cmd[cmd.index("--mount") + 1]
-        == "type=volume,src=shiwen-library,dst=/state,readonly,volume-nocopy"
-    )
+    assert cmd.count("--mount") == 1 and not any(m.VOLUME in arg for arg in cmd)
+    assert cmd[cmd.index("--mount") + 1] == f"type=bind,src={paths[-1]},dst=/snapshot,readonly"
     assert cmd[cmd.index("--entrypoint") + 1 :][:3] == ["/opt/shiwen/shiwen", J, "backup"]
-    assert cmd[-2:] == ["verify", "/state/private/" + BACKUP]
+    assert cmd[-2:] == ["verify", "/snapshot"]
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGHUP"), reason="Unix terminal hangup")
+@pytest.mark.parametrize("failure", [False, True])
+def test_terminal_hangup_is_ignored_only_during_handover(context, monkeypatch, failure):
+    m, engine = context
+    handler = signal.getsignal(signal.SIGHUP)
+    checked = []
+
+    def monitor(*args, **kwargs):
+        if args[0] in {"create", "stop", "rename", "start", "rm"}:
+            assert signal.getsignal(signal.SIGHUP) == signal.SIG_IGN
+            checked.append(args[0])
+        return engine(*args, **kwargs)
+
+    monkeypatch.setitem(m.snapshot.__globals__, "docker", monitor)
+    if failure:
+        engine.armed = "start"
+        with pytest.raises(m.Failed, match="restored"):
+            activate(m)
+        assert checked[-1] == "rm"
+    else:
+        activate(m)
+        assert checked[-1] == "start"
+    assert signal.getsignal(signal.SIGHUP) == handler
 
 
 @pytest.mark.parametrize(

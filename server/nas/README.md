@@ -63,7 +63,7 @@ Preflight builds and self-tests the candidate without stopping the active servic
 
 Export the encrypted file using the instructions printed by backup. Keep the original file in the volume. On a protected second device, verify the exported copy with `./shiwen backup verify FILE` from the current server release, then compute `sha256sum FILE` on that device. Use the full active release ID for CURRENT, the original basename for BACKUP and the exported copy's lowercase SHA-256 for SHA256. The script checks the local file's type, permissions, header, age (at most 24 hours) and digest.
 
-Run the update in an interactive terminal. When prompted, enter the backup passphrase locally. Keep it out of commands, environment variables and logs. While the existing service stays online, the candidate tests a real restore in memory with networking disabled and a read-only volume. Allow enough free memory for a restored library. If verification fails, the script stops before switching. The operator is responsible for keeping the encrypted off-host copy.
+Run the update in an interactive terminal. When prompted, enter the backup passphrase locally. Keep it out of commands, environment variables and logs. While the existing service stays online, the script copies the encrypted archive to a private temporary directory and checks its digest. The candidate tests a restore in memory with networking disabled. Only the checked file is mounted read-only. Allow temporary disk space for one encrypted copy and free memory for a restored library. If verification fails, the script stops before switching. Keep the encrypted off-host copy.
 
 ~~~sh
 sudo ./deploy.sh update CURRENT BACKUP SHA256
@@ -79,7 +79,7 @@ sudo ./deploy.sh undo-update
 
 Finalizing removes the stopped predecessor. Undo restarts it and removes the stopped candidate. Both retain all writes to the library, gateway settings and backups. Neither restores a database snapshot. `rollback` only undoes an access-mode change.
 
-After an interruption inspect status and container names first. When a verified pair remains, use undo-update to recover the previous version. Avoid manual starts, volume removal, pruning and concurrent changes. If the pair cannot be verified, keep the containers and volume for inspection. After finalization use the new package for attach. The volume label records its original release, and a private marker records the last confirmed version.
+After a disconnect, the handover may still be running. Wait for the deployment lock to clear and inspect status and container names first. When a verified pair remains, use undo-update to recover the previous version. Avoid manual starts, volume removal, pruning and concurrent changes. If the pair cannot be verified, keep the containers and volume for inspection. After finalization use the new package for attach. The volume label records its original release, and a private marker records the last confirmed version.
 
 ## Optional HTTPS gateway
 

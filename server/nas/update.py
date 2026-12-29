@@ -11,9 +11,12 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
+import tempfile
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -299,12 +302,50 @@ def validate_backup(cid, filename, digest):
     )
 
 
-def rehearse(image_id, filename):
+def export_snapshot(cid, filename, digest, path):
+    """Make only the verified ciphertext available to the restore container."""
+    # The temporary directory stays private to the operator. The container
+    # receives a single file, never the directory or the running service's volume.
+    check("," not in str(path) and path.is_absolute())
+    with path.open("xb+") as stream:
+        os.fchmod(stream.fileno(), 0o600)
+        result = subprocess.run(
+            [*ENGINE, "exec", cid, "cat", "/state/private/" + filename],
+            stdin=subprocess.DEVNULL,
+            stdout=stream,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            timeout=3600,
+        )
+        check(result.returncode == 0)
+        stream.seek(0)
+        checksum = hashlib.sha256()
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            checksum.update(block)
+        check(checksum.hexdigest() == digest, "副本摘要不匹配。 Snapshot digest mismatch.")
+        # The NAS image runs as 65532. A non-root Docker operator can instead
+        # bind a private file under their own numeric identity.
+        if os.geteuid() == 0:
+            os.fchown(stream.fileno(), 65532, 65532)
+        os.fchmod(stream.fileno(), 0o400)
+        info = os.fstat(stream.fileno())
+    check(info.st_uid != 0)
+    return f"{info.st_uid}:{info.st_gid}"
+
+
+def rehearse(image_id, cid, filename, digest):
     """Restore in memory with the candidate before any service interruption."""
     check(
         sys.stdin.isatty() and sys.stdout.isatty(),
         "恢复检查需要交互终端。 Interactive terminal required for restore verification.",
     )
+    with tempfile.TemporaryDirectory(prefix="shiwen-verify-") as folder:
+        snapshot = Path(folder).resolve() / "snapshot"
+        user = export_snapshot(cid, filename, digest, snapshot)
+        verify_snapshot(image_id, snapshot, user)
+
+
+def verify_snapshot(image_id, snapshot, user):
     language = "zh-CN" if os.environ.get("LANG", "").lower().startswith("zh") else "en"
     print("请在本机输入备份密语以测试恢复。 Enter the backup passphrase to test recovery.", flush=True)
     result = subprocess.run(
@@ -322,8 +363,12 @@ def rehearse(image_id, filename):
             "no-new-privileges",
             "--tmpfs",
             "/tmp:rw,nosuid,nodev,noexec,size=128m",
+            "--user",
+            user,
+            "--env",
+            "HOME=/tmp/restore",
             "--mount",
-            f"type=volume,src={VOLUME},dst={MOUNT},readonly,volume-nocopy",
+            f"type=bind,src={snapshot},dst=/snapshot,readonly",
             "--entrypoint",
             "/opt/shiwen/shiwen",
             image_id,
@@ -331,7 +376,7 @@ def rehearse(image_id, filename):
             "--lang",
             language,
             "verify",
-            "/state/private/" + filename,
+            "/snapshot",
         ],
         check=False,
         timeout=3600,
@@ -397,6 +442,22 @@ def volume_command(image_id, *args, readonly=False):
     )
 
 
+@contextmanager
+def during_handover():
+    # After the last terminal prompt, losing the SSH session must not strand
+    # a stopped container. Keep the deployment lock through health or recovery.
+    hangup = getattr(signal, "SIGHUP", None)
+    if hangup is None:
+        yield
+        return
+    previous = signal.signal(hangup, signal.SIG_IGN)
+    try:
+        yield
+    finally:
+        signal.signal(hangup, previous if previous is not None else signal.SIG_DFL)
+
+
+@during_handover()
 def undo(release, verified=None):
     prior, candidate = pair(release)
     if verified is None:
@@ -419,6 +480,7 @@ def undo(release, verified=None):
     print("已恢复原程序，数据卷未替换。 Previous program restored on the same volume.")
 
 
+@during_handover()
 def finish(release):
     prior, candidate = pair(release)
     check(candidate.name == ACTIVE and not prior.running and candidate.running)
@@ -437,10 +499,15 @@ def switch(release, image_id, expected, filename, digest):
     check(owned(image(image_id)["Labels"]) == release)
     compatible(prior.image, image_id)
     validate_backup(prior.cid, filename, digest)
-    rehearse(image_id, filename)
+    rehearse(image_id, prior.cid, filename, digest)
     # The interactive restore may have taken time. Require the same file and service again.
     validate_backup(prior.cid, filename, digest)
     check(single() == prior)
+    handover(prior, image_id, release)
+
+
+@during_handover()
+def handover(prior, image_id, release):
     staged = stage(prior, image_id, release)
     check(SHA.fullmatch(staged) and staged != prior.cid)
     try:
