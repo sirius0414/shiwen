@@ -3,16 +3,18 @@ import type { ApiError, Resource } from "./api";
 import { useLocale } from "./i18n";
 import { Alert } from "./ui";
 
+type EntryResource<T> = Resource<T> & { invalidate: () => void };
+
 export type EntryEdit<T> = {
   item: T;
-  current: Resource<T>;
+  current: EntryResource<T>;
   close: () => void;
 };
 
 // Keep the active form independent from the last read. A failed refresh
 // must not replace typed text with the server's earlier field values.
 export function useEntryEdit<T extends { id: string }, M extends string>(
-  current: Resource<T>,
+  current: EntryResource<T>,
   pin?: (id?: string) => void,
 ) {
   const [draft, setDraft] = useState<{ item: T; mode: M }>();
@@ -66,8 +68,10 @@ export function useEntryCheck<T extends { id: string }>(
         type="button"
         disabled={current.loading}
         onClick={() => {
+          // Discard the last read in the same render that clears the failed
+          // write. A background refresh would briefly re-enable stale edits.
+          current.invalidate();
           clear();
-          current.refresh();
         }}
       >
         {t("recheckEntry")}

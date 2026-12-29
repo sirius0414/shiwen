@@ -179,8 +179,13 @@ for (const locale of ["zh-CN", "en"]) {
       const { item, edited } = setup(library, zh);
       const { trigger, dialog, save, field } = await open(page);
       let attempt = 0;
-      library.handlers.set(entry, (route) => {
-        if (route.request().method() !== "PATCH") return route.fulfill({ json: item });
+      let reply;
+      const wait = new Promise((resolve) => (reply = resolve));
+      library.handlers.set(entry, async (route) => {
+        if (route.request().method() !== "PATCH") {
+          if (attempt === 1) await wait;
+          return route.fulfill({ json: item });
+        }
         attempt++;
         if (attempt === 1) return route.abort();
         if (attempt === 2) return route.fulfill({ status: 503, json: { code: "raw service detail" } });
@@ -193,8 +198,26 @@ for (const locale of ["zh-CN", "en"]) {
       const recheck = dialog.getByRole("button", { name: /重新核对记录|Recheck record/ });
       await expect(recheck).toBeVisible();
       await expect(save).toBeDisabled();
-      await recheck.press("Enter");
-      await expect(field).toHaveValue(edited);
+      // Catch even a one-render window where Enter could submit the old record.
+      const watch = await save.evaluateHandle((button) => {
+        const changes = [];
+        const observer = new MutationObserver((records) => changes.push(...records));
+        observer.observe(button, { attributes: true, attributeFilter: ["disabled"] });
+        return { changes, observer };
+      });
+      try {
+        await recheck.press("Enter");
+        await expect(dialog.getByRole("status")).toBeVisible();
+        await expect(field).toHaveValue(edited);
+        await expect(save).toBeDisabled();
+        await expect(dialog.locator("blockquote")).toHaveCount(0);
+        expect(await watch.evaluate(({ changes }) => changes.length)).toBe(0);
+        expect(writes(library)).toHaveLength(1);
+      } finally {
+        await watch.evaluate(({ observer }) => observer.disconnect());
+        await watch.dispose();
+        reply();
+      }
       await expect(save).toBeEnabled();
       await save.press("Enter");
       await expect(dialog.getByRole("alert")).toContainText(zh ? "无法完成此操作" : "complete this action");
