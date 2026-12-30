@@ -76,6 +76,14 @@ def member(batch):
     return {"batch": batch["id"], "group": batch["groups"][0]["id"]}
 
 
+def skip_request(batch):
+    return {
+        "batch": batch["id"],
+        "group": batch["blocked_group"],
+        "preview_id": batch["preview_id"],
+    }
+
+
 def library(flow):
     with flow.db.session() as db:
         return {
@@ -256,7 +264,36 @@ def test_manual_budget_and_unmetered_calls_stop(trial):
     receipt = post(trial, "/next", begin(trial, limit))
     assert receipt["reason"] == "unknown_usage" and receipt["usage"]["uncertain"] == 1
     post(trial, "/start", confirm(receipt), 409)
+    request = skip_request(receipt)
+    post(trial, "/skip", request | {"preview_id": batch["preview_id"]}, 409)
+    post(trial, "/skip", request | {"group": "1" * 32}, 409)
+    skipped = post(trial, "/skip", request)
+    assert skipped["usage"] == receipt["usage"]
+    assert skipped["state"] == "complete" and not skipped["blocked_group"]
+    assert skipped["groups"][0]["totals"]["unconfirmed"] == 1
+    assert post(trial, "/group", member(skipped))["report"]["issues"] == ["unknown_usage"]
+    post(trial, "/review", member(skipped) | {"review": "useful"}, 409)
+    post(trial, "/skip", request, 409)
+    post(trial, "/start", confirm(skipped), 409)
     assert len(flow.calls) == 2
+
+
+def test_unmetered_work_from_an_earlier_trial_is_skipped_without_a_new_charge(trial):
+    def timeout(*_):
+        raise httpx.ReadTimeout("simulated")
+
+    trial.flow.respond = timeout
+    first = sample(trial)
+    paused = post(trial, "/next", begin(trial, first))
+    assert paused["usage"]["uncertain"] == 1
+    post(trial, "/discard", {"batch": first["id"]})
+    repeated = sample(trial)
+    blocked = post(trial, "/next", begin(trial, repeated))
+    assert blocked["blocked_group"] == repeated["groups"][0]["id"]
+    assert blocked["usage"]["calls"] == 0
+    result = post(trial, "/skip", skip_request(blocked))
+    assert result["state"] == "complete" and len(trial.flow.calls) == 1
+    assert trial.flow.gateway.status()["usage"]["uncertain"] == 1
 
 
 def test_branch_is_held_after_an_unverifiable_claim(trial):
@@ -304,6 +341,8 @@ def test_step_is_unique_and_pause_prevents_the_next_request(trial):
             assert post(trial, "/next", action, 409)["code"] == "trial_busy"
             paused = post(trial, "/pause", {"batch": batch["id"]})
             assert paused["busy"] and paused["state"] == "paused"
+            assert not paused["blocked_group"]
+            post(trial, "/skip", member(paused) | {"preview_id": paused["preview_id"]}, 409)
             post(trial, "/start", confirm(paused), 409)
             post(trial, "/discard", {"batch": batch["id"]}, 409)
         finally:
@@ -369,8 +408,7 @@ def test_cleanup_and_unrelated_deletion_do_not_affect_current_work(trial):
     assert flow.value("SELECT count(*) FROM gateway_attempts") == 1
 
 
-def test_full_preview_balances_distinct_threads_and_keeps_unmapped_material(trial):
-    flow = trial.flow
+def populate_buckets(flow, *, restored=True):
     messages = []
     for i in range(10):
         for tag, text in (
@@ -411,7 +449,15 @@ def test_full_preview_balances_distinct_threads_and_keeps_unmapped_material(tria
     with flow.db.session(write=True) as db:
         db.execute("""UPDATE versions SET status='conflict' WHERE anchor_id IN (
                       SELECT head FROM messages WHERE thread_id GLOB 'conflict-*')""")
-        db.execute("""INSERT INTO restored_messages SELECT id FROM messages WHERE role='assistant'""")
+        if restored:
+            db.execute(
+                """INSERT INTO restored_messages SELECT id FROM messages WHERE role='assistant'"""
+            )
+
+
+def test_full_preview_balances_distinct_threads_and_keeps_unmapped_material(trial):
+    flow = trial.flow
+    populate_buckets(flow)
     before = library(flow)
     batch = post(trial, "/preview", trial.options | {"include_restored": True, "language": "zh-CN"})
     assert Counter(g["bucket"] for g in batch["groups"]) == dict.fromkeys(BUCKETS, 8)

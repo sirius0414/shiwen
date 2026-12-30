@@ -6,6 +6,7 @@ import {
   amounts,
   buckets,
   endpoint,
+  groupStatus,
   ratings,
   type Batch,
   type Group,
@@ -15,6 +16,7 @@ import {
 import { useLocale } from "./i18n";
 import type { Models } from "./models";
 import { TrialDetail } from "./TrialDetail";
+import { TrialReconnect } from "./TrialReconnect";
 import { Alert, Dialog, Result } from "./ui";
 import "./styles/distillation.css";
 
@@ -132,9 +134,14 @@ function Stats({ batch, route }: { batch: Batch; route: Recipient }) {
         {total.size < batch.requested && <small>{t("trialIncomplete")}</small>}
         {batch.state !== "preview" && (
           <div role="status" className="stack tight">
-            <progress aria-label={t("distillation")} max={Math.max(1, total.size)} value={total.done} />
+            <progress
+              aria-label={t("distillation")}
+              max={Math.max(1, total.size)}
+              value={total.done + total.skipped}
+            />
             <b>
               {t("trialProgress", { done: total.done, total: total.size })} ·{" "}
+              {!!total.skipped && <>{t("trialSkippedCount", { count: total.skipped })} · </>}
               {t("trialChecked", { count: total.graded })}
             </b>
             <small>
@@ -147,6 +154,9 @@ function Stats({ batch, route }: { batch: Batch; route: Recipient }) {
                 cost: route.connection?.unpriced ? t("connectionUnpriced") : money(usage.cost_micros, locale),
               })}
             </small>
+            {!batch.busy && !!usage.uncertain && (
+              <small>{t("trialUnknownCount", { count: usage.uncertain })}</small>
+            )}
             <small>
               {t("trialOutcome", {
                 draft: total.draft,
@@ -169,11 +179,13 @@ function Stats({ batch, route }: { batch: Batch; route: Recipient }) {
           </div>
         )}
       </section>
-      {batch.reason && batch.reason !== "rate_limit" && (
-        <p role="status" className="notice warn">
-          {label(batch.reason)}
-        </p>
-      )}
+      {batch.reason &&
+        batch.reason !== "rate_limit" &&
+        !(batch.reason === "unknown_usage" && batch.blocked_group) && (
+          <p role="status" className="notice warn">
+            {label(batch.reason)}
+          </p>
+        )}
       {!!batch.retry_after && <small role="status">{t("trialWait", { seconds: batch.retry_after })}</small>}
       {Object.keys(batch.skipped).length > 0 && (
         <details className="trial-fold">
@@ -207,11 +219,13 @@ function RunDialog({
   error?: ApiError;
 }) {
   const { t, locale } = useLocale();
-  const total = amounts(batch);
+  const pending = batch.groups.filter((group) => group.state === "queued");
+  const total = amounts({ ...batch, groups: pending });
+  const preview = batch.state === "preview";
   const defaults = batch.max_calls || Math.min(models.config.daily_calls, Math.max(total.pages * 3, 3));
   const cost = batch.max_cost || Math.min(models.config.daily_cost_micros, Math.max(1, total.cost * 3));
   return (
-    <Dialog title={t("trialRun")} close={close}>
+    <Dialog title={t(preview ? "trialRun" : "trialContinue")} close={close}>
       <form
         className="stack"
         onSubmit={(event) => {
@@ -235,12 +249,12 @@ function RunDialog({
               ),
             ).join(" · ")}
           </bdi>
-          <b>{t("trialSample", { actual: total.size, requested: batch.requested })}</b>
-          <small>
-            {Array.from(new Set(batch.groups.filter((g) => g.state === "queued").map((g) => g.label))).join(
-              " · ",
-            )}
-          </small>
+          <b>
+            {preview
+              ? t("trialSample", { actual: total.size, requested: batch.requested })
+              : t("trialResumeCount", { count: total.size })}
+          </b>
+          <small>{Array.from(new Set(pending.map((g) => g.label))).join(" · ")}</small>
           <small>
             {t(route.connection?.unpriced ? "trialUnpricedInput" : "trialInput", {
               pages: total.pages,
@@ -284,6 +298,7 @@ function RunDialog({
             })}
           </small>
         )}
+        {!!batch.usage.uncertain && <small>{t("trialUnknownCount", { count: batch.usage.uncertain })}</small>}
         <small>{t("trialScope")}</small>
         <label className="check">
           <input type="checkbox" required />
@@ -295,7 +310,7 @@ function RunDialog({
             {t("cancel")}
           </button>
           <button className="primary" type="submit" disabled={busy}>
-            {t("trialStart")}
+            {t(preview ? "trialStart" : "trialResumeCount", { count: total.size })}
           </button>
         </div>
       </form>
@@ -308,11 +323,13 @@ function Trial({
   route,
   models,
   refresh,
+  reload,
 }: {
   initial: Batch;
   route: Recipient;
   models: Models;
   refresh: () => void;
+  reload: () => void;
 }) {
   const { t, locale, n } = useLocale();
   const [batch, set] = useState(initial);
@@ -320,11 +337,12 @@ function Trial({
   const [stopping, stop] = useState(false);
   const [flight, working] = useState(false);
   const [failure, fail] = useState<ApiError>();
-  const [open, show] = useState<"confirm" | "remove" | Group>();
+  const [open, show] = useState<"confirm" | "remove" | "skip" | Group>();
   const [checks, approve] = useState<ReadonlyMap<string, string>>(() => new Map());
   const { run, busy, error, clear } = useAction();
   const last = useRef(batch.id);
   const total = amounts(batch);
+  const blocked = batch.groups.find((g) => g.id === batch.blocked_group && g.state === "queued");
   const remaining = (g: Group) =>
     g.state === "queued"
       ? Math.max(0, g.protected - Array.from(checks.values()).filter((id) => id === g.id).length)
@@ -413,6 +431,22 @@ function Trial({
     const forget = new FormData(event.currentTarget).has("forget");
     void run(() => api(endpoint + "/discard", { batch: batch.id, forget }), refresh);
   }
+  function skip() {
+    if (!blocked) return;
+    void run(
+      () =>
+        api<Batch>(endpoint + "/skip", {
+          batch: batch.id,
+          group: blocked.id,
+          preview_id: batch.preview_id,
+        }),
+      (value) => {
+        show(undefined);
+        fail(undefined);
+        settle(value);
+      },
+    );
+  }
   const close = () => {
     if (!busy) {
       show(undefined);
@@ -434,30 +468,61 @@ function Trial({
       )}
       {!open && <Alert error={error || failure} />}
       {active && <small>{t("trialStopHint")}</small>}
-      {!active && !ready && (
+      {(!route.ready || blocked) && (
+        <div className="trial-card stack tight">
+          {blocked && (
+            <>
+              <h3>{t("trialBlocked", { index: blocked.position })}</h3>
+              <p>{t("trialBlockedHelp")}</p>
+            </>
+          )}
+          {!route.ready && (
+            <>
+              <small>{t("trialKeyLost")}</small>
+              <div className="buttons">
+                <TrialReconnect models={models} route={route} reload={reload} />
+              </div>
+            </>
+          )}
+          {route.ready && blocked && batch.state === "paused" && (
+            <div className="buttons">
+              <button
+                type="button"
+                className="primary"
+                aria-haspopup="dialog"
+                disabled={busy || active}
+                onClick={() => show("skip")}
+              >
+                {t("trialSkipGroup", { index: blocked.position })}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+      {route.ready && !blocked && !active && !ready && (
         <p role="status" className="notice">
           <ShieldCheck size={18} aria-hidden="true" />
           {t("trialProtected", { count: outstanding })}
         </p>
       )}
       <div className="buttons">
-        {runner || batch.state === "active" ? (
+        {route.ready && (runner || batch.state === "active") && (
           <button type="button" disabled={busy || stopping} onClick={pause} className="quiet">
             <Pause size={17} aria-hidden="true" />
             {t("trialPause")}
           </button>
-        ) : (
-          total.pending > 0 && (
-            <button
-              type="button"
-              className="primary"
-              disabled={!ready || busy || active || !!batch.usage.uncertain}
-              onClick={() => show("confirm")}
-            >
-              <Play size={17} aria-hidden="true" />
-              {t(batch.state === "preview" ? "trialRun" : "trialContinue")}
-            </button>
-          )
+        )}
+        {route.ready && !runner && batch.state !== "active" && total.pending > 0 && !blocked && (
+          <button
+            type="button"
+            className="primary"
+            disabled={!ready || busy || active}
+            aria-haspopup="dialog"
+            onClick={() => show("confirm")}
+          >
+            <Play size={17} aria-hidden="true" />
+            {t(batch.state === "preview" ? "trialRun" : "trialContinue")}
+          </button>
         )}
         {!runner && (
           <button type="button" className="text" disabled={busy || flight} onClick={refresh}>
@@ -481,7 +546,7 @@ function Trial({
                 <small>
                   {g.label} · {t("trialCount", { count: g.messages, pages: g.pages })}
                 </small>
-                {g.protected > 0 && g.state === "queued" && !active && (
+                {route.ready && g.protected > 0 && g.state === "queued" && !active && (
                   <small>
                     {remaining(g) ? t("trialProtected", { count: remaining(g) }) : t("trialApproved")}
                   </small>
@@ -489,18 +554,7 @@ function Trial({
               </span>
               <span className="trial-label">
                 {g.review && <CheckCircle2 size={16} aria-hidden="true" />}
-                {g.review
-                  ? t(`trialRate_${g.review}`)
-                  : t(
-                      (
-                        {
-                          queued: "trialQueue",
-                          done: "trialDone",
-                          held: "trialHeld",
-                          stale: "trialStale",
-                        } as const
-                      )[g.state],
-                    )}
+                {t(groupStatus(g, batch))}
               </span>
               <ChevronRight size={16} aria-hidden="true" />
             </button>
@@ -516,6 +570,22 @@ function Trial({
         </div>
       )}
       {open === "confirm" && <RunDialog {...{ batch, route, models, busy, error, close }} submit={confirm} />}
+      {open === "skip" && blocked && (
+        <Dialog title={t("trialSkipGroup", { index: blocked.position })} close={close}>
+          <div className="stack">
+            <p>{t("trialSkipHelp")}</p>
+            <Alert error={error} />
+            <div className="buttons end">
+              <button type="button" data-initial className="quiet" disabled={busy} onClick={close}>
+                {t("cancel")}
+              </button>
+              <button type="button" className="primary" disabled={busy} onClick={skip}>
+                {t("trialSkipConfirm")}
+              </button>
+            </div>
+          </div>
+        </Dialog>
+      )}
       {open === "remove" && (
         <Dialog title={t("trialDiscard")} close={close}>
           <form className="stack" onSubmit={remove}>
@@ -541,7 +611,7 @@ function Trial({
           batch={batch}
           group={open}
           close={close}
-          disabled={active}
+          disabled={active || !route.ready}
           save={set}
           approvals={new Set(checks.keys())}
           toggle={(key) =>
@@ -558,7 +628,7 @@ function Trial({
   );
 }
 
-function Extract({ models, route }: { models: Models; route: Recipient }) {
+function Extract({ models, route, reload }: { models: Models; route: Recipient; reload: () => void }) {
   const state = useData<Home>(endpoint);
   const [batch, set] = useState<Batch>();
   const refresh = () => {
@@ -570,7 +640,14 @@ function Extract({ models, route }: { models: Models; route: Recipient }) {
       {(data) => {
         const current = batch || data.batch;
         return current ? (
-          <Trial key={current.id} initial={current} route={route} models={models} refresh={refresh} />
+          <Trial
+            key={current.id}
+            initial={current}
+            route={route}
+            models={models}
+            refresh={refresh}
+            reload={reload}
+          />
         ) : (
           <Picker models={models} sources={data.sources} save={set} />
         );
@@ -593,7 +670,10 @@ export function Distillation() {
         <Result resource={service}>
           {(models) => {
             const route = models.routes.find(
-              (r) => r.id === models.config.generate && r.ready && r.operations.includes("generate"),
+              (r) =>
+                r.id === models.config.generate &&
+                (r.ready || !!models.trial_reconnect) &&
+                r.operations.includes("generate"),
             );
             return !route || !models.config.daily_calls ? (
               <div className="stack">
@@ -609,7 +689,7 @@ export function Distillation() {
                 </div>
               </div>
             ) : (
-              <Extract key={models.revision} models={models} route={route} />
+              <Extract key={models.revision} models={models} route={route} reload={service.invalidate} />
             );
           }}
         </Result>

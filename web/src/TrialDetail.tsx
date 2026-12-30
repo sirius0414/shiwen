@@ -159,7 +159,8 @@ export function TrialDetail({
                 </div>
               ))}
             </details>
-            {detail.report && (
+            {!!group.totals.unconfirmed && <p className="notice warn">{t("trialSkipDetail")}</p>}
+            {!group.totals.unconfirmed && detail.report && (
               <>
                 <h3>{t("trialNew")}</h3>
                 {detail.report.issues.length > 0 && (

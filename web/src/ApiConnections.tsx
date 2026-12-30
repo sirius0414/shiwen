@@ -4,6 +4,7 @@ import { api, requestInference, useAction, type ApiError } from "./api";
 import { useWorkspace } from "./context";
 import { useLocale, type Key } from "./i18n";
 import { reasoningEfforts, type Models, type ReasoningEffort } from "./models";
+import { TrialReconnect } from "./TrialReconnect";
 import { Alert, Dialog } from "./ui";
 
 const path = "/models/connections";
@@ -509,6 +510,7 @@ export function ApiConnections({ data, reload }: Panel) {
       {connected.map((route) => {
         const link = route.connection;
         const active = route.id === data.config.generate && !!data.config.daily_calls;
+        const recovering = active && !route.ready && !!data.trial_reconnect;
         return (
           <section className="model-row glass" key={route.id} aria-label={link.label}>
             <div className="between wrap">
@@ -519,18 +521,25 @@ export function ApiConnections({ data, reload }: Panel) {
             </div>
             <div className="between wrap">
               <code>{route.model}</code>
-              <button
-                type="button"
-                className="text connection-effort"
-                aria-haspopup="dialog"
-                onClick={() => editing({ route, focusEffort: true })}
-              >
-                <span>
+              {recovering ? (
+                <small>
                   {t("connectionEffort")} ·{" "}
                   {link.reasoning_effort ? t(`effort_${link.reasoning_effort}`) : t("effortDefault")}
-                </span>
-                <PenLine size={15} aria-hidden="true" />
-              </button>
+                </small>
+              ) : (
+                <button
+                  type="button"
+                  className="text connection-effort"
+                  aria-haspopup="dialog"
+                  onClick={() => editing({ route, focusEffort: true })}
+                >
+                  <span>
+                    {t("connectionEffort")} ·{" "}
+                    {link.reasoning_effort ? t(`effort_${link.reasoning_effort}`) : t("effortDefault")}
+                  </span>
+                  <PenLine size={15} aria-hidden="true" />
+                </button>
+              )}
             </div>
             <small>
               {protocolName(link)} · {link.base_url} ·{" "}
@@ -542,14 +551,18 @@ export function ApiConnections({ data, reload }: Panel) {
               route={route}
               reload={reload}
             >
-              <button
-                type="button"
-                className={route.ready ? "text" : "primary"}
-                aria-haspopup="dialog"
-                onClick={() => editing({ route })}
-              >
-                {t(route.ready ? "edit" : "connectionReenter")}
-              </button>
+              {recovering ? (
+                <TrialReconnect models={data} route={route} reload={reload} />
+              ) : (
+                <button
+                  type="button"
+                  className={route.ready ? "text" : "primary"}
+                  aria-haspopup="dialog"
+                  onClick={() => editing({ route })}
+                >
+                  {t(route.ready ? "edit" : "connectionReenter")}
+                </button>
+              )}
               <button
                 type="button"
                 className="text red"

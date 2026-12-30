@@ -293,6 +293,12 @@ class Credentials:
             item = self._temporary(route, now)
             return item.stamp if item else ""
 
+    def session_missing(self, route: ConnectionRoute, now: int) -> bool:
+        """A key owned by another browser is not a lost session key."""
+        with self._lock:
+            item = self._memory.get(route.account)
+            return not route.remember and (item is None or item.expires <= now)
+
     def bearer(self, route: ConnectionRoute, grant: str, now: int) -> str:
         if route.remember:
             with self.vault.edit(route) as record:

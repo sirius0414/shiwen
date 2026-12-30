@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import json
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Request
@@ -11,9 +12,9 @@ from pydantic import Field
 from .. import auth
 from ..contracts import Input, Locale
 from ..db import Problem, digest, uid, update
-from ..gateway import GatewayError
+from ..gateway import GatewayError, connections
 from ..model_api import ExpectedRevision, PreviewID, _problem, _service, seal_preview
-from . import sampling, session
+from . import reconnect, sampling, session
 from .validation import validate
 
 router = APIRouter(prefix="/distillation")
@@ -38,6 +39,10 @@ class Group(Batch):
 
 class Grade(Group):
     review: Literal["", "useful", "unnecessary", "missing", "incorrect", "uncertain"]
+
+
+class Skip(Group):
+    preview_id: PreviewID
 
 
 class Resume(Batch):
@@ -72,7 +77,12 @@ def _seal(request, batch, *data):
 def _view(request, db, batch):
     data = session.summary(db, batch)
     data["preview_id"] = _seal(
-        request, batch, "preview", batch["cursor"], [(g["id"], g["state"]) for g in data["groups"]]
+        request,
+        batch,
+        "preview",
+        batch["cursor"],
+        data["blocked_group"],
+        [(g["id"], g["state"]) for g in data["groups"]],
     )
     return data
 
@@ -126,7 +136,17 @@ def group(request: Request, data: Group):
     _expire(request, env)
     with auth.session(request) as db:
         batch = session.current(db, data.batch)
-    route = _route(env, batch["policy"])
+    try:
+        route = _route(env, batch["policy"])
+    except Problem as exc:
+        if exc.code != "credential" or not env.gateway.credentials:
+            raise
+        # Reviewing an existing local report does not require an outbound credential.
+        selected = env.gateway.status()["config"]["generate"]
+        with auth.session(request) as db:
+            if not selected or not reconnect.offer(db, request, env, selected, batch["policy"]):
+                raise
+            route = connections.load(db, selected)[0]
     with auth.session(request) as db:
         batch = session.current(db, data.batch)
         member = session.member(db, batch, data.group)
@@ -166,7 +186,7 @@ def start(request: Request, data: Resume):
             raise Problem("restored_protected", 403)
         if not queued:
             raise Problem("stale_version", 409)
-        if view["usage"]["uncertain"]:
+        if view["blocked_group"]:
             raise Problem("unknown_usage", 409)
         run = uid()
         update(
@@ -243,6 +263,18 @@ def pause(request: Request, data: Batch):
         return _view(request, db, session.current(db, data.batch))
 
 
+@router.post("/skip")
+def skip(request: Request, data: Skip):
+    env = _service(request, write=True)
+    _expire(request, env)
+    with auth.session(request, write=True) as db:
+        batch = session.current(db, data.batch)
+        if not hmac.compare_digest(_view(request, db, batch)["preview_id"], data.preview_id):
+            raise Problem("stale_preview", 409)
+        session.skip_unconfirmed(db, batch, data.group)
+        return _view(request, db, session.current(db, data.batch))
+
+
 @router.post("/review")
 def review(request: Request, data: Grade):
     env = _service(request, write=True)
@@ -250,7 +282,7 @@ def review(request: Request, data: Grade):
     with auth.session(request, write=True) as db:
         batch = session.current(db, data.batch)
         item = session.member(db, batch, data.group)
-        if item["state"] not in ("done", "held"):
+        if item["state"] not in ("done", "held") or json.loads(item["totals"]).get("unconfirmed"):
             raise Problem("stale_version", 409)
         session.check_branch(db, batch, item)
         update(db, "distill_groups", data.group, review=data.review)
@@ -268,4 +300,5 @@ def discard(request: Request, data: Discard):
         if data.forget:
             db.execute("DELETE FROM distill_cache")
         db.execute("DELETE FROM distill_batches WHERE id=?", (data.batch,))
+        db.execute("DELETE FROM local_config WHERE key=?", (session.MATERIAL_KEY,))
         return {"discarded": True}

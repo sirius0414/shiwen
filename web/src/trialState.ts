@@ -33,6 +33,7 @@ export type Batch = {
   max_calls: number;
   lease_until: number;
   busy: boolean;
+  blocked_group: string | null;
   state: "preview" | "active" | "paused" | "complete";
   groups: Group[];
   reason: string;
@@ -100,6 +101,20 @@ export type Detail = {
   } | null;
 };
 export const endpoint = "/distillation";
+export function groupStatus(group: Group, batch: Batch) {
+  if (group.totals.unconfirmed) return "trialSkippedGroup";
+  if (group.id === batch.blocked_group) return "trialUnconfirmed";
+  if (group.review) return `trialRate_${group.review}` as const;
+  return (
+    {
+      queued: "trialQueue",
+      done: "trialDone",
+      held: "trialHeld",
+      stale: "trialStale",
+    } as const
+  )[group.state];
+}
+
 export function amounts(batch: Batch) {
   const total = (fn: (g: Group) => number) => batch.groups.reduce((sum, g) => sum + fn(g), 0);
   const metric = (key: string) => total((g) => g.totals[key] ?? 0);
@@ -108,7 +123,8 @@ export function amounts(batch: Batch) {
     pages: total((g) => g.pages),
     bound: total((g) => g.input_bound),
     cost: total((g) => g.reservation),
-    done: total((g) => Number(g.state === "held" || g.state === "done")),
+    done: total((g) => Number(g.state === "done" || (g.state === "held" && !g.totals.unconfirmed))),
+    skipped: metric("unconfirmed"),
     pending: total((g) => Number(g.state === "queued")),
     graded: total((g) => Number(!!g.review)),
     draft: metric("draft"),

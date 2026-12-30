@@ -134,7 +134,11 @@ Reauthorizing a source lets new questions follow your current model settings. Im
 3. Check the recipient, cumulative call limit and cost limit before starting. The initial reading considers questions, replies and later corrections on the same branch. Additional splits, context checks and synthesis can incur charges beyond the initial estimate. Pausing or leaving the trial page stops further requests. Requests already sent may still incur charges.
 4. Inspect each proposal alongside its sources and current entries. Check conditions and quotes, then save a rating. Trials and ratings leave your library, wiki and study history unchanged. Trials expire after seven days. Changes to source permissions, model settings or evidence may invalidate results sooner.
 
-Removing a trial also clears extraction checkpoints by default. You can retain valid checkpoints for reuse with the same material and configuration. Running again after clearing them may incur new charges. If usage is uncertain, check your provider's billing records first.
+If a session key expires while the trial is still valid and the connection and material are unchanged, choose **Reconnect trial** in **Extraction trial** or **Models & costs**. Check the recipient and limits, enter the key and renew access for the listed sources. Access covers each entire source. Other sources lose model access. Reconnecting keeps progress, ratings and the original expiry without calling the model. Review restored turns again before sending them.
+
+If usage is unconfirmed, check your provider's bill. You can confirm a skip for that group, then choose **Review and resume** for the remaining groups. Skipped groups are never resent in this trial. The original attempts and reserved budget remain on record. Token totals include only confirmed usage.
+
+Removing a trial also clears extraction checkpoints by default. You can retain valid checkpoints for reuse with the same material and configuration. Running again after clearing them may incur new charges.
 
 ## Check a request before sending
 

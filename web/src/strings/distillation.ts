@@ -64,6 +64,54 @@ export const distillation = {
   trialFinished: ["本次试跑已结束", "Trial finished"],
   trialRun: ["核对并试跑", "Review and run"],
   trialContinue: ["核对并继续", "Review and resume"],
+  trialResumeCount: ["继续处理剩余 {count} 组", "Resume pending groups · {count}"],
+  trialKeyLost: [
+    "临时密钥已失效。你仍可以查看试跑结果。",
+    "The temporary key is unavailable. You can still review this trial.",
+  ],
+  trialReconnect: ["重新连接并保留试跑", "Reconnect trial"],
+  trial_reconnect_required: [
+    "原试跑仍在。请刷新页面，选择「重新连接并保留试跑」。",
+    "Your trial is still available. Reload and choose Reconnect trial.",
+  ],
+  trialRecoverScope: ["重新授权以下来源", "Renew source access"],
+  trialRecoverHint: [
+    "保留 {count} 组样本、进度和评分。重连不会调用模型，继续前还需确认。",
+    "Keep {count} groups, progress and ratings. Saving makes no model calls.",
+  ],
+  trialRecoverLimits: [
+    "每天最多 {daily} 次，每分钟最多 {minute} 次。",
+    "Up to {daily} calls per day, {minute} per minute.",
+  ],
+  trialRecoverPrice: ["每日费用上限 {amount}。", "Daily cost limit {amount}."],
+  trialRecoverConsent: [
+    "我同意此连接使用上述来源的必要脱敏片段并承担费用。授权覆盖整个来源。",
+    "I accept charges and allow necessary redacted excerpts from all listed sources.",
+  ],
+  trialOtherSources: ["另有 {count} 个来源将关闭模型权限。", "Other sources losing model access · {count}"],
+  trialRecoverSave: ["保存并保留试跑", "Save and reconnect"],
+  trialBlocked: ["第 {index} 组的用量待核实", "Usage unconfirmed for group {index}"],
+  trialUnconfirmed: ["用量待核实", "Usage unconfirmed"],
+  trialBlockedHelp: [
+    "服务商可能已收到请求。为避免重复计费，试跑已暂停。可以跳过这一组，保留已有结果。",
+    "The provider may have received the request. The trial paused to prevent a second charge. You can skip this group and keep the existing results.",
+  ],
+  trialSkipGroup: ["跳过第 {index} 组", "Skip group {index}"],
+  trialSkipHelp: [
+    "本批次不会再发送这一组。保留调用记录和已占用的额度，实际费用请核对服务商账单。跳过后还需确认才会继续。",
+    "This group will not be sent again in this trial. The attempt and its reserved budget stay on record. Check your provider’s bill. Resuming needs a separate confirmation.",
+  ],
+  trialSkipConfirm: ["确认跳过", "Confirm skip"],
+  trialSkippedGroup: ["已跳过", "Skipped"],
+  trialSkippedCount: ["已跳过 {count} 组", "Groups skipped · {count}"],
+  trialUnknownCount: [
+    "有 {count} 次调用的用量待核实，Token 仅统计已确认部分。",
+    "Calls with unconfirmed usage · {count}. Token totals include confirmed usage only.",
+  ],
+  trialSkipDetail: [
+    "本组已跳过，未重新发送。用量待核实，实际费用请查看服务商账单。",
+    "This group was skipped without resending. Usage is unconfirmed. Check the provider’s bill for any charges.",
+  ],
   trialPause: ["暂停试跑", "Pause trial"],
   trialStopHint: [
     "当前请求可能已送达。暂停或离开后不再发起下一次请求。",
@@ -80,7 +128,7 @@ export const distillation = {
   ],
   trialCallLimit: ["本批累计调用上限", "Total call limit for this trial"],
   trialCostLimit: ["本批累计费用上限（美元）", "Total cost limit for this trial (USD)"],
-  trialSpent: ["本批已调用 {calls} 次，费用 {cost}。", "Calls so far · {calls} · {cost}"],
+  trialSpent: ["本批已调用 {calls} 次 · {cost}", "Calls so far · {calls} · {cost}"],
   trialConsent: [
     "我已核对接收方、材料范围和额度，同意发送本次样本。",
     "I have reviewed the recipient, material and limits and approve sending this sample.",

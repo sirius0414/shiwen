@@ -72,10 +72,26 @@ def models(request: Request):
     if env.demo:
         # Sample libraries never probe the server's vault, model files or endpoints.
         return Gateway(env.database.connect, clock=env.clock).status()
-    return env.gateway.status()
+    status = env.gateway.status()
+    selected = status["config"]["generate"]
+    if (
+        selected
+        and env.gateway.credentials
+        and not env.temporary
+        and any(
+            r["id"] == selected and r.get("connection") and not r["ready"] for r in status["routes"]
+        )
+    ):
+        from .distill import reconnect
+
+        with auth.session(request) as db:
+            recovery = reconnect.offer(db, request, env, selected, status["revision"])
+        if recovery:
+            status["trial_reconnect"] = recovery
+    return status
 
 
-def settings_changed(request: Request, env):
+def settings_changed(request: Request, env, *, renewed: frozenset[str] = frozenset()):
     def on_save(db: Connection, revision: int, reauthorize: bool) -> None:
         # The settings change and stale-job cancellation share one commit.
         if not auth.logged_in(db, request):
@@ -83,7 +99,8 @@ def settings_changed(request: Request, env):
         if reauthorize:
             scopes = db.execute("SELECT id FROM scopes WHERE allow_model").fetchall()
             for (scope_id,) in scopes:
-                devices.patch_scope(db, scope_id, ScopePatch(allow_model=False), env.clock())
+                if scope_id not in renewed:
+                    devices.patch_scope(db, scope_id, ScopePatch(allow_model=False), env.clock())
         db.execute(
             """UPDATE jobs SET state='cancelled',reason='stale_config',lease=lease+1,
                        updated_at=?,lease_until=NULL

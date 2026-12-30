@@ -532,6 +532,12 @@ export type ModelConfig = Record<Operation, string | null> & {
 export type Models = {
   config: ModelConfig;
   can_remember?: boolean;
+  trial_reconnect?: {
+    preview_id: string;
+    groups: number;
+    other_sources: number;
+    sources: string[];
+  };
   routes: {
     id: string;
     connection?: {

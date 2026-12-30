@@ -6,7 +6,7 @@ import json
 from dataclasses import dataclass
 from sqlite3 import Connection
 
-from ..db import Problem, digest, encode, insert, one, rows, uid, update, val
+from ..db import Problem, digest, encode, get, insert, one, rows, uid, update, val
 from ..gateway import Route
 from ..gateway.config import digest as gateway_digest
 from ..tasks import policy_version
@@ -17,6 +17,7 @@ from .packets import Book, Request
 
 LIFETIME = 7 * 86400
 LEASE = 300
+MATERIAL_KEY = "distill.material_policy"
 
 
 def current(db: Connection, identity: str | None = None) -> dict | None:
@@ -29,6 +30,12 @@ def current(db: Connection, identity: str | None = None) -> dict | None:
 def expire(db: Connection, now: int):
     db.execute("DELETE FROM distill_batches WHERE created<=? OR protocol<>?", (now - LIFETIME, VERSION))
     db.execute(
+        """DELETE FROM local_config WHERE key=? AND NOT EXISTS (
+           SELECT 1 FROM distill_batches WHERE id=json_extract(local_config.value,'$.batch')
+             AND policy=json_extract(local_config.value,'$.revision'))""",
+        (MATERIAL_KEY,),
+    )
+    db.execute(
         """DELETE FROM distill_cache WHERE created<=? AND NOT EXISTS(
         SELECT 1 FROM distill_groups WHERE stamp=distill_cache.stamp)""",
         (now - LIFETIME,),
@@ -40,10 +47,21 @@ def expire(db: Connection, now: int):
     )
 
 
+def material_policy(db: Connection, batch: dict) -> int:
+    # An explicitly reconnected trial keeps its original evidence and work fingerprints.
+    # Authorization and new preview receipts always use the current gateway revision.
+    record = get(db, MATERIAL_KEY, {})
+    if record.get("batch") == batch["id"] and record.get("revision") == batch["policy"]:
+        return record["origin"]
+    return batch["policy"]
+
+
 def check_branch(db: Connection, batch: dict, group: dict) -> sampling.Branch:
     if group["state"] == "stale" or batch["protocol"] != VERSION:
         raise Problem("stale_version", 409)
-    branch = sampling.load(db, group["anchor"], policy=batch["policy"], language=batch["language"])
+    branch = sampling.load(
+        db, group["anchor"], policy=material_policy(db, batch), language=batch["language"]
+    )
     if branch.stamp != group["stamp"] or branch.scope != group["scope_id"]:
         raise Problem("stale_version", 409)
     return branch
@@ -131,6 +149,34 @@ def usage(db: Connection, batch: dict) -> dict:
     )
 
 
+def blocked_group(db: Connection, batch: dict) -> str | None:
+    """An unresolved receipt remains billable even after its group has been set aside."""
+    return val(
+        db,
+        """SELECT g.id FROM distill_groups g WHERE g.batch=? AND g.state='queued'
+           AND (json_extract(g.totals,'$.prior_unconfirmed')=1 OR EXISTS (
+             SELECT 1 FROM distill_charges c JOIN gateway_attempts a ON a.task_key=c.task_key
+             WHERE c.batch=g.batch AND c.group_id=g.id AND a.state<>'unsent'
+             AND (a.metered=0 OR a.state IN ('reserved','uncertain'))))
+           ORDER BY g.position LIMIT 1""",
+        (batch["id"],),
+    )
+
+
+def skip_unconfirmed(db: Connection, batch: dict, identity: str):
+    if batch["flight"] or batch["state"] != "paused":
+        raise Problem("trial_busy", 409)
+    if blocked_group(db, batch) != identity:
+        raise Problem("stale_preview", 409)
+    group = member(db, batch, identity)
+    if group["state"] != "queued":
+        raise Problem("stale_version", 409)
+    check_branch(db, batch, group)
+    update(db, "distill_groups", identity, state="held", totals=encode({"issues": 1, "unconfirmed": 1}))
+    stop(db, batch, "")
+    _complete(db, batch)
+
+
 def summary(db: Connection, batch: dict) -> dict:
     public = (
         "id",
@@ -176,6 +222,7 @@ def summary(db: Connection, batch: dict) -> dict:
         "groups": items,
         "skipped": json.loads(batch["skipped"]),
         "usage": usage(db, batch),
+        "blocked_group": blocked_group(db, batch) if not batch["flight"] else None,
         "busy": bool(batch["flight"]),
     }
 
@@ -224,7 +271,9 @@ def details(db: Connection, batch: dict, group: dict, route: Route) -> dict:
                           WHERE p.message_id IN ({",".join("?" for _ in mids)}) ORDER BY a.question""",
         mids,
     )
-    if isinstance(result, Report) and group["state"] in ("done", "held"):
+    if json.loads(group["totals"]).get("unconfirmed"):
+        info["report"] = {"items": [], "changes": [], "issues": ["unknown_usage"]}
+    elif isinstance(result, Report) and group["state"] in ("done", "held"):
         for item in result.items:
             if item["via"] == "copy":
                 q, a = [book.parts[r] for r in item["refs"]]
@@ -329,13 +378,19 @@ def claim(db: Connection, batch: dict, route: Route, now: int) -> Pending | None
     work = digest(branch.stamp, step.key)
     task = digest("reading", batch["id"], work)
     key = gateway_digest("generate", task)
-    if size["uncertain"] or val(
+    if blocked_group(db, batch):
+        stop(db, batch, "unknown_usage")
+        return None
+    if val(
         db,
         """SELECT 1 FROM distill_charges c
          JOIN gateway_attempts a ON a.task_key=c.task_key WHERE c.work=? AND a.state<>'unsent'
          AND (a.state IN ('reserved','uncertain') OR a.metered=0)""",
         (work,),
     ):
+        # The receipt is in another trial. Pin the duplicate to this exact group,
+        # even if the next pending branch changes after source edits.
+        update(db, "distill_groups", group["id"], totals=encode({"prior_unconfirmed": 1}))
         stop(db, batch, "unknown_usage")
         return None
     if size["calls"] >= batch["max_calls"] or size["cost_micros"] + step.reserve > batch["max_cost"]:

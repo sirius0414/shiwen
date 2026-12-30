@@ -302,6 +302,7 @@ class Gateway:
         expected_revision: int | None = None,
         on_save: Callable[[sqlite3.Connection, int, bool], None] | None = None,
         pending: ConnectionRoute | None = None,
+        before_reconnect: Callable[[sqlite3.Connection], None] | None = None,
     ) -> int:
         """Return the committed revision without a fallible post-commit status read."""
         try:
@@ -346,6 +347,20 @@ class Gateway:
                 or prior.bindings != bindings
                 or db.execute("SELECT 1 FROM gateway_pauses LIMIT 1").fetchone()
             ):
+                if before_reconnect is not None:
+                    if (
+                        not pending
+                        or settings.generate != pending.id
+                        or prior.settings != settings
+                        or not reauthorize
+                        or any(
+                            prior.bindings.get(op) != bindings.get(op)
+                            for op in OPERATIONS
+                            if getattr(settings, op) != pending.id
+                        )
+                    ):
+                        raise GatewayError("stale")
+                    before_reconnect(db)
                 revision += 1
                 db.execute(
                     "INSERT OR REPLACE INTO gateway_settings VALUES (1,?,?,?)",

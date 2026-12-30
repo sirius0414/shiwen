@@ -11,11 +11,12 @@ from pydantic import Field, SecretStr, ValidationError
 from . import auth, tasks
 from .contracts import Alias, Input
 from .db import Problem, digest, one, uid, val
+from .distill import reconnect
 from .gateway import GatewayError
 from .gateway import connections as links
 from .gateway.config import digest as gateway_digest
 from .gateway.protocol import ResponseCheck
-from .model_api import ExpectedRevision, _problem, _service, settings_changed
+from .model_api import ExpectedRevision, PreviewID, _problem, _service, settings_changed
 
 router = APIRouter(prefix="/models/connections")
 Identity = Annotated[str, Field(pattern=r"^web-[a-f0-9]{32}$")]
@@ -26,6 +27,13 @@ class Existing(Input):
     expected_revision: ExpectedRevision
     id: Identity
     version: Version
+
+
+class Reconnect(Existing):
+    api_key: SecretStr = Field(repr=False)
+    preview_id: PreviewID
+    authorize_sources: bool
+    allow_charges: bool
 
 
 class Endpoint(Input):
@@ -74,7 +82,7 @@ def _lookup(request: Request, data: Existing | Endpoint):
     return env, old, expires
 
 
-def _key(data: Endpoint, old: links.ConnectionRoute | None, base: str) -> str | None:
+def _key(data: Endpoint | Reconnect, old: links.ConnectionRoute | None, base: str) -> str | None:
     if data.api_key is not None:
         key = data.api_key.get_secret_value()
         if not key or len(key) > 8192 or not key.isascii() or not key.isprintable() or " " in key:
@@ -102,19 +110,49 @@ def models(request: Request, data: Endpoint):
 
 
 def _commit(request, env, data, old, new, config):
+    snapshot = None
+
+    def preserve(db):
+        nonlocal snapshot
+        snapshot = reconnect.capture(db, request, env, old.id, data.expected_revision, data.preview_id)
+
     def write(db, revision, reauthorize):
-        settings_changed(request, env)(db, revision, reauthorize)
+        if isinstance(data, Reconnect) and not snapshot:
+            raise Problem("stale_preview", 409)
+        renewed = snapshot.scopes if snapshot else frozenset()
+        settings_changed(request, env, renewed=renewed)(db, revision, reauthorize)
         links.save(db, old, new)
+        if snapshot:
+            snapshot.restore(db, revision)
 
     if config is not None:
         return env.gateway.save_settings(
-            config, expected_revision=data.expected_revision, pending=new, on_save=write
+            config,
+            expected_revision=data.expected_revision,
+            pending=new,
+            on_save=write,
+            before_reconnect=preserve if isinstance(data, Reconnect) else None,
         )
     with auth.session(request, write=True) as db:
         if tasks.policy_version(db) != data.expected_revision:
             raise Problem("stale_config", 409)
         links.save(db, old, new)
     return data.expected_revision
+
+
+@router.post("/reconnect")
+def reconnect_trial(request: Request, data: Reconnect):
+    env, old, expires = _lookup(request, data)
+    if not data.authorize_sources or not data.allow_charges:
+        raise Problem("consent", 403)
+    key = _key(data, old, old.base_url)
+    if old.remember or not key or len(key) >= 6 and (key in old.label or key in old.model):
+        raise Problem("connection_key", 400)
+    config = env.gateway.status()["config"]
+    if config["generate"] != old.id or not env.gateway.credentials.session_missing(old, env.clock()):
+        raise Problem("stale_config", 409)
+    new = old.model_copy(update={"slot": uid()})
+    return _save(request, env, data, old, new, config, expires)
 
 
 @router.post("")
@@ -156,6 +194,11 @@ def save_connection(request: Request, data: Edit):
     if new.id in env.gateway.routes:
         raise Problem("invalid_config", 409)
     settings = env.gateway.status()["config"]
+    if old and key and old.id == settings["generate"] and store.session_missing(old, env.clock()):
+        # A browser left open before the restart may still submit the ordinary editor.
+        with auth.session(request) as db:
+            if reconnect.offer(db, request, env, old.id, data.expected_revision):
+                raise Problem("trial_reconnect_required", 409)
     selected = new.id in (settings["generate"], settings["verify"])
     config = None
     if data.activate or selected:
@@ -172,16 +215,21 @@ def save_connection(request: Request, data: Edit):
             "allow_paid": True,
             "background": False,
         }
-    if key:
+    return _save(request, env, data, old, new, config, expires)
+
+
+def _save(request, env, data, old, new, config, expires):
+    store = env.gateway.credentials
+    if data.api_key is not None:
         store.put(new, data.api_key, expires)
     try:
         revision = _commit(request, env, data, old, new, config)
     except GatewayError as exc:
-        if key:
+        if data.api_key is not None:
             store.forget(new)
         raise _problem(exc) from None
     except BaseException:
-        if key:
+        if data.api_key is not None:
             store.forget(new)
         raise
     if old and old.account != new.account:
