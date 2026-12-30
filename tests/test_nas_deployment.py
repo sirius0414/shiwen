@@ -19,6 +19,23 @@ def module(name: str) -> SimpleNamespace:
     return SimpleNamespace(**runpy.run_path(str(HERE / name)))
 
 
+@pytest.mark.parametrize("authenticated", [True, None, "false", 0])
+def test_health_requires_an_explicit_anonymous_session(monkeypatch, authenticated):
+    runner = module("runner.py")
+    data = {"demo": False, "setup": False, "code_required": False}
+
+    def get(path, mode):
+        return {"status": "ok"} if path == "/health" else data
+
+    monkeypatch.setitem(runner.healthy.__globals__, "get", get)
+    if authenticated is not None:
+        data["authenticated"] = authenticated
+    with pytest.raises(ValueError):
+        runner.healthy("local")
+    data["authenticated"] = False
+    assert runner.healthy("local") is False
+
+
 def archive(path: Path, extra: str | None = None) -> None:
     with tarfile.open(path, "w:gz") as tar:
         names = ["runtime/target.json", "runtime/start.py", "shiwen", "SHA256SUMS"]

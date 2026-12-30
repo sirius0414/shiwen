@@ -19,7 +19,9 @@ mkdir -m 700 build/verified
 python3 -IB scripts/fetch_build.py nas --repo "$REPOSITORY" --commit "$COMMIT" --output build/verified
 ```
 
-Use `mac` instead of `nas` to inspect the Mac package. The [download helper](../scripts/fetch_build.py) requires a successful matching main run, the exact artifact, the GitHub archive digest, a single expected filename and a verified GitHub-hosted build attestation for the pinned workflow, source ref and commit. It publishes a file only after verification and prints the SHA-256 of the inner package. It never installs it. Artifacts are kept for one day. If they expire, run the workflow again on the reviewed main revision. Check the new commit ID if main has advanced.
+Use `mac` instead of `nas` to inspect the Mac package. The [download helper](../scripts/fetch_build.py) requires a successful matching main run, the exact artifact, the GitHub archive digest, a single expected filename and a verified GitHub-hosted build attestation for the pinned workflow, source ref and commit. It publishes a file only after verification and prints the SHA-256 of the inner package. It never installs it. NAS artifacts are kept for seven days and Mac development artifacts for one day. If they expire, run the workflow again on the reviewed main revision. Check the new commit ID if main has advanced.
+
+Use `--archive` to check the GitHub artifact digest again at the receiving end. The helper verifies the inner package attestation and saves the original Actions ZIP, printing its SHA-256. After transfer, independently retrieve the artifact size and digest for the same workflow run and match both before unpacking.
 
 ## Deploy
 

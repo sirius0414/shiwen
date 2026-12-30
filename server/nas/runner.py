@@ -106,6 +106,7 @@ def get(path: str, mode: str) -> dict:
 def healthy(mode: str) -> bool:
     require(get("/health", mode) == {"status": "ok"})
     status = get("/api/session", mode)
+    require(status.get("authenticated") is False)
     require(status.get("demo") is False and not status.get("temporary") and not status.get("has_demo"))
     initial = status.get("setup")
     require(isinstance(initial, bool) and status.get("code_required") is initial)

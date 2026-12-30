@@ -40,7 +40,7 @@ def gh(*args: str, output=None):
         stdout=subprocess.PIPE if output is None else output,
         stdin=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
-        timeout=300,
+        timeout=1500 if output is not None else 300,
         check=False,
     )
     require(
@@ -114,10 +114,10 @@ def unpack(archive: Path, member: Path, item):
         require(member.stat().st_size == entry.file_size)
 
 
-def fetch(repository: str, commit: str, target: str, output: Path):
+def fetch(repository: str, commit: str, target: str, output: Path, *, archive: bool = False):
     artifact, filename = PACKAGES[target]
     require(output.is_dir() and not output.is_symlink(), "请选择已有目录。 Choose an existing folder.")
-    destination = output / filename
+    destination = output / (artifact + ".zip" if archive else filename)
     require(
         not destination.exists() and not destination.is_symlink(), "文件已存在。 File already exists."
     )
@@ -147,11 +147,15 @@ def fetch(repository: str, commit: str, target: str, output: Path):
             "--predicate-type",
             "https://slsa.dev/provenance/v1",
         )
-        with member.open("rb") as stream:
+        verified = wrapper if archive else member
+        verified.chmod(0o600)
+        with verified.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if archive:
+            require("sha256:" + digest == item["digest"])
         # Same filesystem. Never overwrite another file, even if it appeared during verification.
-        os.link(member, destination)
-        return digest, filename
+        os.link(verified, destination)
+        return digest, destination.name
 
 
 def main():
@@ -160,9 +164,14 @@ def main():
     parser.add_argument("--repo", required=True, help="仓库 · OWNER/REPOSITORY")
     parser.add_argument("--commit", required=True, help="主分支完整提交标识 · Full main commit SHA")
     parser.add_argument("--output", type=Path, required=True, help="已有目录 · Existing folder")
+    parser.add_argument(
+        "--archive",
+        action="store_true",
+        help="保留已核验的 Actions ZIP · Return the verified Actions ZIP",
+    )
     args = parser.parse_args()
     try:
-        print(*fetch(args.repo, args.commit, args.target, args.output), sep="  ")
+        print(*fetch(args.repo, args.commit, args.target, args.output, archive=args.archive), sep="  ")
     except Refused as exc:
         sys.exit(str(exc))
     except (

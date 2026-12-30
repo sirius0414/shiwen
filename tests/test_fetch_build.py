@@ -192,6 +192,38 @@ def test_no_publication_on_attestation_failure_or_name_race(release, monkeypatch
     assert list(tmp_path.iterdir()) == [destination] and destination.read_bytes() == b"preserve"
 
 
+def test_archive_preserves_the_verified_actions_digest(release, tmp_path):
+    fetch, _, artifacts, calls, _ = release
+    digest, name = fetch.fetch(REPOSITORY, SHA, "nas", tmp_path, archive=True)
+    assert name == "nas-amd64.zip" and calls[-1][:2] == ("attestation", "verify")
+    archive = tmp_path / name
+    assert list(tmp_path.iterdir()) == [archive]
+    assert hashlib.sha256(archive.read_bytes()).hexdigest() == digest
+    assert artifacts[0]["digest"] == "sha256:" + digest
+    with zipfile.ZipFile(archive) as data:
+        assert data.read(fetch.PACKAGES["nas"][1]) == b"fixture"
+    with pytest.raises(fetch.Refused):
+        fetch.fetch(REPOSITORY, SHA, "nas", tmp_path, archive=True)
+
+
+@pytest.mark.parametrize("tamper", [True, False])
+def test_archive_is_withheld_on_verification_failure(release, tmp_path, monkeypatch, tamper):
+    fetch, _, _, _, _ = release
+    gh = fetch.gh
+
+    def verify(*args, **kwargs):
+        if args[0] == "attestation":
+            if not tamper:
+                raise fetch.Refused()
+            Path(args[2]).with_name("download.zip").write_bytes(b"changed")
+        return gh(*args, **kwargs)
+
+    monkeypatch.setattr(fetch, "gh", verify)
+    with pytest.raises(fetch.Refused):
+        fetch.fetch(REPOSITORY, SHA, "nas", tmp_path, archive=True)
+    assert not list(tmp_path.iterdir())
+
+
 def test_untrusted_selectors_rejected_before_gh(release):
     fetch, _, _, calls, _ = release
     for repo, commit in (("other/../name", SHA), (REPOSITORY, "main"), ("-host/name", SHA)):
