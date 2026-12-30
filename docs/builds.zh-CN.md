@@ -9,7 +9,23 @@
 | Linux x86-64 Docker 主机 | `nas-amd64` | 首次安装、双设备配对、重复收录、Wiki 与复习、在独立位置恢复加密备份、更新、撤销及确认 |
 | Apple 芯片 Mac | `macos-arm64-development` | 构建菜单栏应用，核验签名与许可，在临时用户目录中安装并检查未配对的采集器 |
 
-## 下载一个包
+## NAS 预发布版
+
+个人账号持有的非派生仓库支持发布 Linux x86-64 预发布版。仓库所有者可以向 `main` 推送提交，或在 `main` 上手动启动一次新的 CI。最初发起人和本次执行人都必须是仓库所有者。发布任务会核对当前分支最新提交和安装包来源证明。标签格式为 `nas-<运行 ID>-<尝试次数>`，保留原有的最新稳定版。
+
+从对应的 GitHub Release 下载安装包与 Sigstore 证明到空目录。将 `REPOSITORY` 设为可信的 `OWNER/REPOSITORY`，将 `COMMIT` 设为已独立核对的 40 位提交标识。解压前执行以下校验。
+
+```sh
+gh attestation verify shiwen-nas-amd64.tar.gz \
+  --bundle shiwen-nas-amd64.tar.gz.sigstore.json --repo "$REPOSITORY" \
+  --source-ref refs/heads/main --source-digest "$COMMIT" \
+  --signer-workflow "$REPOSITORY/.github/workflows/ci.yml" \
+  --deny-self-hosted-runners --predicate-type https://slsa.dev/provenance/v1
+```
+
+自动核验时还需核对签名中的仓库 ID、所有者 ID 和运行记录，确认对应的是预期的成功构建及其执行次数。受信根的管理方式见[离线校验说明](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/verify-attestations-offline)。
+
+## 下载单个 Actions 构建包
 
 请使用可信源码、具备 Actions 读取权限且支持[来源核验的 GitHub CLI](https://cli.github.com/manual/gh_attestation_verify) 和 Python 3.11 或更新版本。独立核对仓库和完整的 40 位提交标识。将 `REPOSITORY` 设为 `OWNER/REPOSITORY`，将 `COMMIT` 设为已检查的提交标识。在项目根目录执行，每次使用新的私有目录。
 

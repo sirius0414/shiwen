@@ -9,7 +9,23 @@ The [CI workflow](../.github/workflows/ci.yml) checks the application on Linux, 
 | Linux x86-64 Docker host | `nas-amd64` | Fresh installation, pair two clients, check duplicate ingestion, Wiki and review, restore an encrypted export separately, update, undo and finalize |
 | Apple silicon Mac | `macos-arm64-development` | Build the menu bar app, verify signatures and notices, install in a disposable user folder and check the collector without pairing |
 
-## Retrieve one package
+## NAS prereleases
+
+On a non-fork repository owned by a personal account, the owner can publish a Linux x86-64 prerelease by pushing to `main` or starting a fresh CI run on `main`. The original actor and the person starting the attempt must both be the owner. The publishing job checks the current branch tip and the package attestation. The tag is `nas-<run ID>-<attempt>`. These builds leave the latest stable release unchanged.
+
+From the matching GitHub Release, download the archive and its Sigstore bundle to an empty directory. Set `REPOSITORY` to the trusted `OWNER/REPOSITORY` and `COMMIT` to the independently reviewed 40-character commit. Verify before extracting.
+
+```sh
+gh attestation verify shiwen-nas-amd64.tar.gz \
+  --bundle shiwen-nas-amd64.tar.gz.sigstore.json --repo "$REPOSITORY" \
+  --source-ref refs/heads/main --source-digest "$COMMIT" \
+  --signer-workflow "$REPOSITORY/.github/workflows/ci.yml" \
+  --deny-self-hosted-runners --predicate-type https://slsa.dev/provenance/v1
+```
+
+For automated verification, also match the signed repository and owner IDs and run invocation to the intended successful workflow attempt. See [offline verification](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/verify-attestations-offline) for trusted root management.
+
+## Retrieve one Actions artifact
 
 Use a trusted checkout and a recent [GitHub CLI](https://cli.github.com/manual/gh_attestation_verify) with Actions read access, plus Python 3.11 or later. Choose the repository and review the exact 40-character commit ID independently. Set `REPOSITORY` to `OWNER/REPOSITORY` and `COMMIT` to that ID. Run from the project root. Use a new private directory each time.
 

@@ -4,6 +4,10 @@
 
 安装包包含 Web 应用、服务端和基础 Python 依赖。需要 Linux x86-64 或 ARM64、普通本机 Docker Engine、sh、tar、sha256sum、grep、flock。使用 Docker 默认本地磁盘数据卷，避免网络共享和同步盘。首次构建时 Docker 需要取得 Dockerfile 固定摘要的 Python 3.12 基础镜像。仅当本机已有该镜像时才可能全程离线。
 
+## 核对预发布版
+
+Linux x86-64 预发布版在安装包旁单独提供 `shiwen-nas-amd64.tar.gz.sigstore.json` 证明。解压前请使用 GitHub CLI 核对压缩包对应的提交、主分支和签名工作流，步骤见可信源码仓库对应提交中的 `docs/builds.zh-CN.md`。压缩包内的校验清单用于核对各个文件。
+
 ## 首次安装
 
 从可信渠道核对整个压缩包的 SHA-256 后解压到新目录。进入内层目录，审阅脚本。以下示例适用于通过 sudo 使用 Docker 的账户。不要把密码、设置码、令牌或密钥放进命令行。

@@ -4,6 +4,10 @@
 
 The package includes the Web app, server and base Python dependencies. Use a dedicated Linux x86-64 or ARM64 machine with a local Docker Engine, sh, tar, sha256sum, grep and flock. Use Docker's local disk volume driver and keep live data off network shares and synchronized folders. Docker needs the digest-pinned Python 3.12 image for the first build. An offline build requires that image in the local cache.
 
+## Verify a prerelease
+
+Linux x86-64 prereleases include a separate `shiwen-nas-amd64.tar.gz.sigstore.json` bundle alongside the archive. Before extracting, verify the archive with GitHub CLI against the reviewed commit, main branch and signing workflow. See `docs/builds.md` at that commit in the trusted source repository. The checksums inside the archive cover the individual files.
+
 ## Install
 
 Verify the outer archive against a trusted SHA-256, extract it into a new directory, review the scripts and enter the extracted folder. These examples assume Docker requires sudo. Keep passwords, setup codes, tokens and keys off command lines.
