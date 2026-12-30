@@ -277,9 +277,18 @@ def contract(image_id):
     return value
 
 
+# Reviewed additive change to schema 17. Both digests cover all SQL and startup DDL.
+# The old program can reopen the same library. It ignores the new local-only tables.
+EXTEND_17 = (
+    "851ceb330e650362cf67e7334e408353494e66b40932635b95b0be3968f6ef66",
+    "32e251d273766c37a31ece687e73211a58c3ff38dfce5ae0e18691b9102cc9c0",
+)
+
+
 def compatible(first, second):
+    prior, candidate = contract(first), contract(second)
     check(
-        contract(first) == contract(second),
+        prior == candidate or (prior, candidate) == EXTEND_17,
         "存储结构或迁移代码变化，需单独迁移。 Storage changes require a separate migration.",
     )
 

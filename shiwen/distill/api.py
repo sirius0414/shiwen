@@ -1,0 +1,271 @@
+"""Authenticated preview, explicit consent and one-step execution. No unattended worker."""
+
+from __future__ import annotations
+
+import hmac
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Request
+from pydantic import Field
+
+from .. import auth
+from ..contracts import Input, Locale
+from ..db import Problem, digest, uid, update
+from ..gateway import GatewayError
+from ..model_api import ExpectedRevision, PreviewID, _problem, _service, seal_preview
+from . import sampling, session
+from .validation import validate
+
+router = APIRouter(prefix="/distillation")
+Key = Annotated[str, Field(pattern="^[a-f0-9]{32}$")]
+
+
+class Selection(Input):
+    expected_revision: ExpectedRevision
+    language: Locale
+    scopes: list[Key] = Field(min_length=1, max_length=64)
+    count: int = Field(default=40, ge=1, le=sampling.MAX_GROUPS)
+    include_restored: bool = False
+
+
+class Batch(Input):
+    batch: Key
+
+
+class Group(Batch):
+    group: Key
+
+
+class Grade(Group):
+    review: Literal["", "useful", "unnecessary", "missing", "incorrect", "uncertain"]
+
+
+class Resume(Batch):
+    preview_id: PreviewID
+    max_calls: int = Field(ge=1, le=100000)
+    max_cost_micros: int = Field(ge=0, le=100_000_000_000)
+    approvals: list[PreviewID] = Field(default_factory=list, max_length=3072)
+
+
+class Next(Batch):
+    run: Key
+    cursor: ExpectedRevision
+
+
+class Discard(Batch):
+    forget: bool = True
+
+
+def _route(env, policy):
+    try:
+        return env.gateway.require_ready("generate", expected_revision=policy)
+    except GatewayError as error:
+        raise _problem(error) from None
+
+
+def _seal(request, batch, *data):
+    return seal_preview(
+        request, bytes.fromhex(batch["secret"]), batch["created"], batch["id"], batch["policy"], *data
+    )
+
+
+def _view(request, db, batch):
+    data = session.summary(db, batch)
+    data["preview_id"] = _seal(
+        request, batch, "preview", batch["cursor"], [(g["id"], g["state"]) for g in data["groups"]]
+    )
+    return data
+
+
+def _owner(request, run):
+    return digest("distillation", request.cookies.get(auth.COOKIE), run)
+
+
+def _expire(request, env):
+    with auth.session(request, write=True) as db:
+        session.expire(db, env.clock())
+
+
+@router.get("")
+def status(request: Request):
+    env = _service(request, write=True)
+    _expire(request, env)
+    with auth.session(request) as db:
+        batch = session.current(db)
+        return {"sources": sampling.sources(db), "batch": _view(request, db, batch) if batch else None}
+
+
+@router.post("/preview")
+def preview(request: Request, data: Selection):
+    env = _service(request, write=True)
+    _expire(request, env)
+    route = _route(env, data.expected_revision)
+    with auth.session(request) as db:
+        if session.current(db):
+            raise Problem("trial_exists", 409)
+        selection = sampling.select(
+            db,
+            data.scopes,
+            route,
+            policy=data.expected_revision,
+            language=data.language,
+            limit=data.count,
+            seed=uid(),
+            include_restored=data.include_restored,
+        )
+    with auth.session(request, write=True) as db:
+        batch = session.save(
+            db, selection, data.expected_revision, data.language, data.count, env.clock()
+        )
+        return _view(request, db, batch)
+
+
+@router.post("/group")
+def group(request: Request, data: Group):
+    env = _service(request, write=True)
+    _expire(request, env)
+    with auth.session(request) as db:
+        batch = session.current(db, data.batch)
+    route = _route(env, batch["policy"])
+    with auth.session(request) as db:
+        batch = session.current(db, data.batch)
+        member = session.member(db, batch, data.group)
+        detail = session.details(db, batch, member, route)
+        detail["approvals"] = {
+            str(i): _seal(request, batch, "turn", member["stamp"], i) for i in detail["protected"]
+        }
+        return detail
+
+
+@router.post("/start")
+def start(request: Request, data: Resume):
+    env = _service(request, write=True)
+    _expire(request, env)
+    with auth.session(request) as db:
+        batch = session.current(db, data.batch)
+    route = _route(env, batch["policy"])
+    if route.paid and not data.max_cost_micros:
+        raise Problem("budget", 409)
+    with auth.session(request, write=True) as db:
+        batch = session.current(db, data.batch)
+        if batch["flight"] or batch["state"] == "complete":
+            raise Problem("trial_busy", 409)
+        view = _view(request, db, batch)
+        if not hmac.compare_digest(view["preview_id"], data.preview_id):
+            raise Problem("stale_preview", 409)
+        expected = []
+        queued = 0
+        for item in session.groups(db, batch):
+            if item["state"] != "queued":
+                continue
+            queued += 1
+            branch = session.check_branch(db, batch, item)
+            for i in branch.restored:
+                expected.append(_seal(request, batch, "turn", item["stamp"], i))
+        if sorted(data.approvals) != sorted(expected):
+            raise Problem("restored_protected", 403)
+        if not queued:
+            raise Problem("stale_version", 409)
+        if view["usage"]["uncertain"]:
+            raise Problem("unknown_usage", 409)
+        run = uid()
+        update(
+            db,
+            "distill_batches",
+            batch["id"],
+            state="active",
+            owner=_owner(request, run),
+            cursor=batch["cursor"] + 1,
+            max_calls=data.max_calls,
+            max_cost=data.max_cost_micros,
+            reason="",
+        )
+        return {"batch": _view(request, db, session.current(db, data.batch)), "run": run}
+
+
+@router.post("/next")
+def step(request: Request, data: Next):
+    env = _service(request, write=True)
+    _expire(request, env)
+    with auth.session(request) as db:
+        batch = session.current(db, data.batch)
+    route = _route(env, batch["policy"])
+    with auth.session(request, write=True) as db:
+        batch = session.current(db, data.batch)
+        if (
+            not hmac.compare_digest(batch["owner"], _owner(request, data.run))
+            or data.cursor != batch["cursor"]
+        ):
+            raise Problem("stale_preview", 409)
+        pending = session.claim(db, batch, route, env.clock())
+        if pending is None:
+            return _view(request, db, session.current(db, data.batch))
+
+    def authorized():
+        try:
+            with auth.session(request) as db:
+                return session.authorized(db, pending, env.clock())
+        except Problem:
+            return False
+
+    result = None
+    code = ""
+    delay = None
+    try:
+        response = env.gateway.generate(
+            task_id=pending.task,
+            **pending.request.arguments(),
+            expected_revision=pending.policy,
+            authorize=authorized,
+            background=False,
+        )
+        result = validate(pending.request, response)
+    except GatewayError as exc:
+        code = exc.code
+        delay = exc.retry_after
+    with auth.session(request, write=True) as db:
+        session.finish(db, pending, env.clock(), result, code)
+        data_out = _view(request, db, session.current(db, data.batch))
+        if code == "rate_limit":
+            data_out["retry_after"] = delay or 60
+        return data_out
+
+
+@router.post("/pause")
+def pause(request: Request, data: Batch):
+    env = _service(request, write=True)
+    _expire(request, env)
+    with auth.session(request, write=True) as db:
+        batch = session.current(db, data.batch)
+        if batch["state"] == "active":
+            # A call already submitted may finish. A new one requires a fresh foreground start.
+            update(db, "distill_batches", data.batch, state="paused")
+        return _view(request, db, session.current(db, data.batch))
+
+
+@router.post("/review")
+def review(request: Request, data: Grade):
+    env = _service(request, write=True)
+    _expire(request, env)
+    with auth.session(request, write=True) as db:
+        batch = session.current(db, data.batch)
+        item = session.member(db, batch, data.group)
+        if item["state"] not in ("done", "held"):
+            raise Problem("stale_version", 409)
+        session.check_branch(db, batch, item)
+        update(db, "distill_groups", data.group, review=data.review)
+        return _view(request, db, batch)
+
+
+@router.post("/discard")
+def discard(request: Request, data: Discard):
+    env = _service(request, write=True)
+    _expire(request, env)
+    with auth.session(request, write=True) as db:
+        batch = session.current(db, data.batch)
+        if batch["flight"] or batch["state"] == "active":
+            raise Problem("trial_busy", 409)
+        if data.forget:
+            db.execute("DELETE FROM distill_cache")
+        db.execute("DELETE FROM distill_batches WHERE id=?", (data.batch,))
+        return {"discarded": True}

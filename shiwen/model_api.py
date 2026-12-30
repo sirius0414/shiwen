@@ -75,10 +75,7 @@ def models(request: Request):
     return env.gateway.status()
 
 
-@router.put("/models")
-def configure_models(data: UpdateModels, request: Request):
-    env = _service(request, write=True)
-
+def settings_changed(request: Request, env):
     def on_save(db: Connection, revision: int, reauthorize: bool) -> None:
         # The settings change and stale-job cancellation share one commit.
         if not auth.logged_in(db, request):
@@ -100,11 +97,17 @@ def configure_models(data: UpdateModels, request: Request):
             (revision,),
         )
 
+    return on_save
+
+
+@router.put("/models")
+def configure_models(data: UpdateModels, request: Request):
+    env = _service(request, write=True)
     try:
         return env.gateway.configure(
             data.model_dump(exclude={"expected_revision"}),
             expected_revision=data.expected_revision,
-            on_save=on_save,
+            on_save=settings_changed(request, env),
         )
     except GatewayError as error:
         raise _problem(error) from None

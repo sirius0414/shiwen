@@ -12,6 +12,8 @@ import { study } from "./strings/study";
 import { feedback } from "./strings/feedback";
 import { library } from "./strings/library";
 import { settings } from "./strings/settings";
+import { distillation } from "./strings/distillation";
+import { connections } from "./strings/connections";
 import { categories, labels } from "./strings/labels";
 
 type Pair = readonly [string, string];
@@ -25,6 +27,8 @@ export const words = {
   ...feedback,
   ...library,
   ...settings,
+  ...distillation,
+  ...connections,
   ...preview,
   ...topic,
   ...insights,

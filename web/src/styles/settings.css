@@ -79,6 +79,38 @@
   padding: 0.8rem 1rem;
   font-size: var(--fine);
 }
+.connections .model-row {
+  gap: 0.7rem;
+  padding: 1.1rem;
+  overflow-wrap: anywhere;
+}
+.connection-editor > fieldset {
+  border: 0;
+  padding: 0;
+  gap: 0.95rem;
+}
+.connection-editor .connection-pricing {
+  border-block: 1px solid var(--line);
+  padding-block: 0.3rem;
+}
+.connection-editor .connection-pricing[open] {
+  padding-bottom: 1rem;
+}
+.connection-editor select {
+  max-inline-size: 100%;
+  min-width: 0;
+}
+.connection-editor > .buttons {
+  position: sticky;
+  bottom: 0;
+  background: var(--paper);
+  border-top: 1px solid var(--line);
+  padding-block: 0.75rem;
+  margin-bottom: -0.75rem;
+}
+.connection-editor :is(input, select, summary, button) {
+  scroll-margin-block-end: 5.5rem;
+}
 .pair-code {
   font-size: 1.18rem;
   user-select: all;

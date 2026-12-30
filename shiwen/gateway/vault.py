@@ -35,7 +35,7 @@ class Vault:
     """Keep only a fixed-size encryption key in the OS store, even for long tokens.
 
     A separate SQLite file serializes refreshes between the local CLI and server.
-    Only the credential CLI can initialize it. Status reads need no secret.
+    Status reads need no secret.
     """
 
     def __init__(self, config_path: Path, *, backend=None):
@@ -205,3 +205,11 @@ class Vault:
             raise GatewayError("invalid_config")
         with self.edit(route) as record:
             record.clear()
+
+    def remove_key(self, route: Route) -> None:
+        """Forget a retired browser connection even if the OS store is locked."""
+        if route.kind != "compatible" or route.auth != "system":
+            raise GatewayError("invalid_config")
+        if self.path.exists():
+            with self._db() as conn:
+                conn.execute("DELETE FROM credentials WHERE account=?", (route.account,))

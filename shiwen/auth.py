@@ -19,6 +19,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .contracts import Input
 from .db import Problem, digest, get, put, val
+from .gateway.connections import caller
 
 COOKIE = "shiwen_session"
 EXPIRY = 14 * 86400
@@ -112,6 +113,7 @@ class Guard:
         ):
             await deny("origin", 403)
             return
+        body_receive = receive
         if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
             if (
                 request.method != "DELETE"
@@ -161,9 +163,13 @@ class Guard:
                 used = True
                 return {"type": "http.request", "body": bytes(body), "more_body": False}
 
-            await self.app(scope, replay, secure)
-        else:
-            await self.app(scope, receive, secure)
+            body_receive = replay
+
+        token = caller.set(digest("session", request.cookies.get(COOKIE, "")))
+        try:
+            await self.app(scope, body_receive, secure)
+        finally:
+            caller.reset(token)
 
 
 def service(request: Request):
@@ -278,6 +284,8 @@ def logout(request: Request, response: Response):
             "DELETE FROM sessions WHERE digest=?", (digest("session", request.cookies.get(COOKIE, "")),)
         )
         response.delete_cookie(COOKIE, path="/api")
+        if credentials := service(request).gateway.credentials:
+            credentials.revoke(caller.get())
         return status(db, request, authenticated=False)
 
 
@@ -310,6 +318,8 @@ def _manage(data: Login, request: Request, response: Response) -> dict:
         if replacement is not None:
             put(db, "password", replacement)
         db.execute("DELETE FROM sessions")
+        if credentials := env.gateway.credentials:
+            credentials.revoke()
         _issue(db, request, response)
         return {"revoked": max(0, count - 1)}
 

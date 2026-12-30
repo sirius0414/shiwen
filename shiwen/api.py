@@ -23,6 +23,7 @@ from . import (
     answer_check_api,
     auth,
     comparison_api,
+    connection_api,
     device_api,
     feedback_api,
     governance,
@@ -35,7 +36,10 @@ from . import (
 )
 from .backup import BackupError
 from .db import Database, Problem, digest
+from .distill import api as distillation_api
 from .gateway import Gateway, GatewayError, load_profiles
+from .gateway.connections import Credentials
+from .gateway.vault import Vault
 from .sample import populate
 from .worker import Pipeline
 
@@ -75,7 +79,10 @@ def _service(
     database = Database(path)
     database.initialize(create=create)
     routes = load_profiles(model_config) if model_config and not demo else ()
-    gateway = Gateway(database.connect, profiles=routes, clock=clock)
+    secrets = (
+        None if demo else Credentials(Vault(path.absolute().with_name(path.name + ".connections")))
+    )
+    gateway = Gateway(database.connect, profiles=routes, clock=clock, credentials=secrets)
     return Service(
         database,
         gateway,
@@ -134,6 +141,8 @@ def _application(env: Service, lifespan=None) -> FastAPI:
         feedback_api,
         separation,
         model_api,
+        connection_api,
+        distillation_api,
         topic_api,
     ):
         app.include_router(module.router, prefix="/api")
@@ -184,6 +193,8 @@ def create_app(
                     env.pipeline.shutdown()
             if examples:
                 examples.cleanup()
+            if owner.gateway.credentials:
+                owner.gateway.credentials.revoke()
 
     app = _application(owner, lifespan)
     if examples:

@@ -361,8 +361,8 @@ export const settings = {
     "The server manages model requests. Each source needs separate permission.",
   ],
   noRoutes: [
-    "当前使用本地规则。要使用模型，请先在拾问服务端配置模型目录与授权。",
-    "Local rules are active. To use models, configure the model catalog and authorization on your Shiwen server.",
+    "当前使用本地规则。添加并启用 API 连接后即可测试模型。",
+    "Local rules are active. Add and enable an API connection to test a model.",
   ],
   catalog: ["服务端模型", "Server models"],
   readiness: [

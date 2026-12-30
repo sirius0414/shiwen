@@ -2,9 +2,18 @@
 
 English · [简体中文](models.zh-CN.md)
 
-With no catalog, Shiwen uses local rules. The server makes model calls only for selected operations and authorized data. Collector credentials do not authorize inference.
+Shiwen uses local rules when models are disabled. The server makes model calls only for selected operations and authorized data. Collector credentials do not authorize inference.
 
-## Set up the catalog
+## Add an API connection in the browser
+
+1. Sign in over HTTPS or loopback and open **Data & Settings** → **Models & costs** → **Add API connection**. Name the connection and choose Responses API or Chat Completions. Enter a trusted provider’s public HTTPS base URL with any required prefix such as `/v1`. Leave out credentials, query strings and operation paths.
+2. Enter the API key in its password field. Type the model ID or choose **Load models** to request the list from `/models` at that address. Manual entry works when listing is unavailable. Re-enter the key after changing the URL, protocol or storage option.
+3. To enable the extraction default, set the daily request limit and allow provider charges. **Output format and costs** lets you choose the structured output format and specify input and output rates per million tokens. A monetary cap requires both rates. Without rates, only the request and frequency limits apply. Your provider may still charge you.
+4. Choose **Save connection**. Saving makes no model requests. Activating a connection turns off background model processing. A change of recipient or key requires fresh source permissions. **Test connection** sends one live generation request without personal material. It checks the JSON answer to a random arithmetic problem and shows usage. This request counts toward the limit and may incur charges.
+
+By default the server holds the key in memory for the current login. Enter it again after logout, expiry or restart. On servers with a system credential store, you can opt into encrypted storage across logins. The standard NAS container uses session keys. Portable backups exclude connections and keys. Editing or removing a connection in **Models & costs** preserves usage history.
+
+## Set up the file catalog
 
 Open **Data & Settings** → **Models & costs** → **Create a model catalog file** in your browser. Keep API keys, passwords and tokens out of all fields.
 
@@ -114,6 +123,15 @@ Retrying a cancelled index restoration continues the remaining local work. Delet
 ### Use models after restoring a backup
 
 Reauthorizing a source lets new questions follow your current model settings. Imported questions and replies retain separate protection through edits, late arrivals and recognized copies. Rebuilding knowledge uses local rules. Rebuilding the search index can use a configured offline embedding model for these records. To send an imported question to a remote model, open that question, check the preview and approve the operation. Approval covers only that operation.
+
+### Try extraction on a sample
+
+1. Save a generation model and daily limits. Allow model access for enabled sources that retain full text and are not paused. Background processing can stay off.
+2. Go to **Data & Settings** → **Extraction trial**. Select sources and a sample size of up to 40 groups. Use **Preview sample locally** to inspect the groups, source text and packets without calling the model. Restored records are excluded by default. If you include them, open each group to review and authorize each restored turn.
+3. Check the recipient, cumulative call limit and cost limit before starting. The initial reading considers questions, replies and later corrections on the same branch. Additional splits, context checks and synthesis can incur charges beyond the initial estimate. Pausing or leaving the trial page stops further requests. Requests already sent may still incur charges.
+4. Inspect each proposal alongside its sources and current entries. Check conditions and quotes, then save a rating. Trials and ratings leave your library, wiki and study history unchanged. Trials expire after seven days. Changes to source permissions, model settings or evidence may invalidate results sooner.
+
+Removing a trial also clears extraction checkpoints by default. You can retain valid checkpoints for reuse with the same material and configuration. Running again after clearing them may incur new charges. If usage is uncertain, check your provider's billing records first.
 
 ## Check a request before sending
 

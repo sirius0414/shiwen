@@ -1,0 +1,309 @@
+"""Build a bounded, ordered book of excerpts. External identifiers never enter a request."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from itertools import groupby
+
+from ..db import digest
+from ..gateway import GatewayError, RequestTooLarge, Route, protocol
+from ..gateway.config import encode
+from ..privacy import safe_for_model
+from .contract import CHECK_CHANGES, DRAFT, DRAFT_PLAIN_SCHEMA, DRAFT_SCHEMA, READ, READ_SCHEMA
+
+MAX_PAGES = 96
+MAX_UNITS = 8
+INPUT_LIMIT = 12_000
+DEFAULT_WINDOW = 16_384
+_MARGIN = 2048
+_ENVELOPE = 256
+_CUT = re.compile(r"\n\n|\r?\n|[。！？]\s?|[.!?](?:\s|$)|[；;，,]\s?")
+
+
+@dataclass(frozen=True, repr=False)
+class Line:
+    mid: str
+    head: str
+    turn: int
+    role: str
+    text: str
+
+
+@dataclass(frozen=True, repr=False)
+class Part:
+    ref: str
+    line: Line
+    start: int
+    end: int
+
+    @property
+    def text(self) -> str:
+        return self.line.text[self.start : self.end]
+
+    @property
+    def whole(self) -> bool:
+        return self.start == 0 and self.end == len(self.line.text)
+
+    def wire(self) -> dict:
+        obj = {"ref": self.ref, "role": self.line.role, "turn": self.line.turn, "text": self.text}
+        if not self.whole:
+            obj.update(before=self.start > 0, after=self.end < len(self.line.text))
+        return obj
+
+
+@dataclass(frozen=True, repr=False)
+class Request:
+    stage: str
+    payload: dict
+    upper: int
+    reserve: int
+    refs: dict[str, Part] = field(compare=False)
+
+    @property
+    def key(self) -> str:
+        return digest(self.stage, self.payload)
+
+    def arguments(self) -> dict:
+        instructions, schema = _format(self.stage, self.payload)
+        return {"instructions": instructions, "schema": schema, "payload": self.payload}
+
+
+def _format(stage: str, payload: dict) -> tuple[str, dict]:
+    if stage != "draft":
+        return READ, READ_SCHEMA
+    if payload["must_check"]:
+        return DRAFT + CHECK_CHANGES, DRAFT_SCHEMA
+    return DRAFT, DRAFT_PLAIN_SCHEMA
+
+
+def _size(value: object) -> int:
+    # Message content itself is a JSON string inside the provider request.
+    return len(encode(encode(value).decode()))
+
+
+def _split(line: Line, index: int, width: int) -> list[Part]:
+    # Search code point boundaries, then favor paragraph and sentence breaks.
+    text = line.text
+    result = []
+    start = 0
+    while start < len(text):
+        lo, hi = start + 1, min(start + width, len(text))
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if _size(text[start:mid]) <= width:
+                lo = mid
+            else:
+                hi = mid - 1
+        if lo < len(text):
+            matches = list(_CUT.finditer(text, start + (lo - start) // 2, lo))
+            if matches:
+                lo = matches[-1].end()
+            if text[lo - 1 : lo + 1] == "\r\n":
+                lo -= 1
+        if lo <= start or len(result) >= MAX_PAGES * MAX_UNITS:
+            raise RequestTooLarge()
+        result.append(Part(f"r{index}.{len(result) + 1}", line, start, lo))
+        start = lo
+    return result
+
+
+@dataclass(frozen=True, repr=False)
+class Unit:
+    id: str
+    parts: tuple[Part, ...]
+
+    def wire(self):
+        return {"id": self.id, "parts": [p.wire() for p in self.parts]}
+
+
+def _units(parts: list[Part], limit: int) -> tuple[Unit, ...]:
+    result: list[Unit] = []
+    for _, group in groupby(parts, key=lambda p: p.line.turn):
+        current: list[Part] = []
+        for part in group:
+            if current and (
+                not part.whole
+                or not current[-1].whole
+                or _size([p.wire() for p in (*current, part)]) > limit
+                or len(current) >= 8
+            ):
+                result.append(Unit(f"u{len(result) + 1}", tuple(current)))
+                current = []
+            current.append(part)
+        result.append(Unit(f"u{len(result) + 1}", tuple(current)))
+    return tuple(result)
+
+
+def _copyable(unit: Unit) -> bool:
+    parts = unit.parts
+    return (
+        len(parts) == 2
+        and all(p.whole for p in parts)
+        and parts[0].line.role == "user"
+        and parts[1].line.role == "assistant"
+        and len(parts[0].text) <= 128
+        and len(parts[1].text) <= 720
+    )
+
+
+class Book:
+    """One branch at one immutable snapshot. Byte bounds also work without a tokenizer download."""
+
+    def __init__(self, lines: tuple[Line, ...], route: Route, language: str):
+        self.route = route
+        self.language = language
+        self.cap = min(INPUT_LIMIT, DEFAULT_WINDOW - route.max_output_tokens - _MARGIN)
+        self.parts: dict[str, Part] = {}
+        if not lines or any(not safe_for_model(line.text) for line in lines):
+            raise GatewayError("unsafe_input")
+        if sum(len(line.text) for line in lines) > 800_000:
+            raise RequestTooLarge()
+        empty = len(protocol.generation(route, READ, {}, READ_SCHEMA).data)
+        usable = min(self.cap - _ENVELOPE, route.max_input_bytes) - empty - 450
+        if usable < 800:
+            raise RequestTooLarge()
+        width = min(2750, usable // 2)
+        for index, line in enumerate(lines, 1):
+            pieces = _split(line, index, width)
+            if "".join(p.text for p in pieces) != line.text:
+                raise GatewayError("incomplete")
+            self.parts.update((p.ref, p) for p in pieces)
+        self.units = _units(list(self.parts.values()), min(5400, usable - 120))
+        self.index = {unit.id: unit for unit in self.units}
+        self.by_ref = {p.ref: unit.id for unit in self.units for p in unit.parts}
+        self.by_turn = {
+            turn: tuple(group)
+            for turn, group in groupby(self.parts.values(), key=lambda p: p.line.turn)
+        }
+        self.pages = self._pages()
+
+    def _request(self, stage: str, payload: dict, parts: list[Part]) -> Request:
+        instructions, schema = _format(stage, payload)
+        query = protocol.generation(self.route, instructions, payload, schema)
+        # Conservative UTF-8 upper bound for byte-level tokenizers, including wire formatting.
+        upper = len(query.data) + _ENVELOPE
+        if upper > self.cap:
+            raise RequestTooLarge()
+        return Request(
+            stage,
+            payload,
+            upper,
+            self.route.cost(upper, self.route.max_output_tokens),
+            {part.ref: part for part in parts},
+        )
+
+    def _pages(self) -> tuple[Request, ...]:
+        groups: list[list[Unit]] = []
+        group: list[Unit] = []
+        for unit in self.units:
+            if group:
+                items = [*group, unit]
+                try:
+                    if len(items) > MAX_UNITS or _size([u.wire() for u in items]) > 8000:
+                        raise RequestTooLarge()
+                    self.reading(items, "p999", [MAX_PAGES, MAX_PAGES], [])
+                except RequestTooLarge:
+                    groups.append(group)
+                    group = []
+            group.append(unit)
+        groups.append(group)
+        if len(groups) > MAX_PAGES:
+            raise RequestTooLarge()
+        pages = []
+        for i, group in enumerate(groups):
+            left = groups[i - 1][-1].parts[-1] if i else None
+            right = groups[i + 1][0].parts[0] if i + 1 < len(groups) else None
+            nearby = []
+            if left:
+                nearby.append(self.edge(left, tail=True))
+            if right:
+                nearby.append(self.edge(right, tail=False))
+            parent = self.by_turn[group[0].parts[0].line.turn][0]
+            if parent not in group[0].parts and parent.line.role == "user" and parent.whole:
+                nearby = [parent, *(p for p in nearby if p.ref != parent.ref)]
+            pages.append(self.reading(group, f"p{i + 1}", [i + 1, len(groups)], nearby))
+        return tuple(pages)
+
+    @staticmethod
+    def edge(part: Part, *, tail: bool) -> Part:
+        if _size(part.text) <= 384:
+            return part
+        text = part.text[::-1] if tail else part.text
+        lo, hi = 1, min(len(text), 384)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if _size(text[:mid]) <= 384:
+                lo = mid
+            else:
+                hi = mid - 1
+        return Part(
+            part.ref,
+            part.line,
+            part.end - lo if tail else part.start,
+            part.end if tail else part.start + lo,
+        )
+
+    def reading(
+        self,
+        units: list[Unit],
+        packet: str,
+        page: list[int],
+        nearby: list[Part],
+        *,
+        stage: str = "read",
+        gap: str = "",
+    ) -> Request:
+        payload = {
+            "packet": packet,
+            "language": self.language,
+            "page": page,
+            "eligible": [u.id for u in units if len(self.by_turn) == 1 and _copyable(u)],
+            "core": [u.wire() for u in units],
+            "background": [],
+        }
+        if gap:
+            payload["gap"] = gap
+        parts = [p for u in units for p in u.parts]
+        req = self._request(stage, payload, parts)
+        for part in nearby:
+            if part.ref in req.refs or not part.text.strip():
+                continue
+            refs = [*payload["background"], part.wire()]
+            if _size(refs) > 2000:
+                continue
+            try:
+                trial = self._request(stage, payload | {"background": refs}, [*parts, part])
+            except RequestTooLarge:
+                continue
+            req, payload, parts = trial, trial.payload, [*parts, part]
+        return req
+
+    def halve(self, request: Request) -> list[Request]:
+        obj = request.payload
+        units = [self.index[u["id"]] for u in obj["core"]]
+        if len(units) < 2:
+            return []
+        middle = len(units) // 2
+        return [
+            self.reading(half, obj["packet"] + tag, obj["page"], nearby)
+            for half, tag, nearby in (
+                (units[:middle], "a", [self.edge(units[middle].parts[0], tail=False)]),
+                (units[middle:], "b", [self.edge(units[middle - 1].parts[-1], tail=True)]),
+            )
+        ]
+
+    def synthesis(
+        self, key: str, hint: str, direct: list[Part], context: list[Part], events: list[dict]
+    ) -> Request:
+        payload = {
+            "candidate": key,
+            "language": self.language,
+            "hint": hint,
+            "direct": [p.wire() for p in direct],
+            "context": [p.wire() for p in context],
+            "must_check": events,
+            "gaps": [],
+            "practice_allowed": False,
+        }
+        return self._request("draft", payload, [*direct, *context])

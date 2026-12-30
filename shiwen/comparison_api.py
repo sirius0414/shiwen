@@ -8,6 +8,7 @@ from . import auth, comparisons
 from .contracts import Locale
 from .db import Problem
 from .gateway import GatewayError, protocol
+from .gateway.connections import ConnectionRoute
 from .model_api import ExpectedRevision, PreviewID, _problem, _service
 
 router = APIRouter()
@@ -54,6 +55,7 @@ def preview(request: Request, data: Compare):
                 "model": route.model,
                 "kind": route.kind,
                 "paid": route.paid,
+                **({"connection": route.public()} if isinstance(route, ConnectionRoute) else {}),
                 "max_output_tokens": route.max_output_tokens,
                 "max_cost_micros": route.cost(len(query.data) + 256, route.max_output_tokens),
             },

@@ -16,14 +16,7 @@ import { useAction, useData, api, demoMode } from "./api";
 import { Brand } from "./Brand";
 import { WorkspaceContext } from "./context";
 import { useLocale, type Key } from "./i18n";
-import {
-  isReadyForReview,
-  type ExclusionReceipt,
-  type Page,
-  type Route,
-  type Session,
-  type Today,
-} from "./models";
+import { isReadyForReview, type ExclusionReceipt, type Route, type Session, type Today } from "./models";
 import { Alert, LanguageButton, Loading } from "./ui";
 import { SignIn } from "./Session";
 import { Home } from "./Home";
@@ -42,8 +35,10 @@ const pages = [
   ["review", "reviewShort", TimerReset],
   ["settings", "settingsShort", Settings2],
 ] as const;
-function initialPage(): Page {
-  return pages.find(([key]) => "#" + key === location.hash)?.[0] ?? "today";
+function initialRoute(): Route {
+  if (location.hash === "#settings/models") return { page: "settings", status: "models" };
+  if (location.hash === "#settings/distillation") return { page: "settings", status: "distillation" };
+  return { page: pages.find(([key]) => "#" + key === location.hash)?.[0] ?? "today" };
 }
 function Workspace({
   session,
@@ -56,7 +51,7 @@ function Workspace({
 }) {
   const [accessNotice, showNotice] = useState(reset);
   const { t, fmt, n, locale } = useLocale();
-  const [route, setRoute] = useState<Route>(() => ({ page: initialPage() }));
+  const [route, setRoute] = useState<Route>(initialRoute);
   const visited = useRef(new Map<number, Route>());
   const index = useRef(Date.now());
   const [epoch, setEpoch] = useState(0);
@@ -128,7 +123,8 @@ function Workspace({
     const nav = () => {
       showSearch(false);
       const prior = visited.current.get(history.state?.entry);
-      setRoute(prior?.page === initialPage() ? prior : { page: initialPage() });
+      const target = initialRoute();
+      setRoute(prior?.page === target.page ? prior : target);
     };
     const find = (e: KeyboardEvent) => {
       if (

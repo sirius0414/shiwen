@@ -59,7 +59,7 @@ sudo ./deploy.sh update-check
 sudo ./deploy.sh backup
 ~~~
 
-Preflight builds and self-tests the candidate without stopping the active service. It checks the managed container and volume, requires a healthy current service and compares SQL files and storage initialization code in both images. It rejects storage changes. Review release notes for application-level compatibility. Plan separate migrations for changes to the data format.
+Preflight builds and self-tests the candidate without stopping the active service. It checks the managed container and volume, requires a healthy current service and compares SQL files and storage initialization code in both images. It accepts identical storage definitions and one schema 17 extension pinned to both source and target digests. That extension adds local tables, indexes and triggers for API connections and extraction trials. The previous program can still read the library after rollback. Other storage changes require a separate migration.
 
 Export the encrypted file using the instructions printed by backup. Keep the original file in the volume. On a protected second device, verify the exported copy with `./shiwen backup verify FILE` from the current server release, then compute `sha256sum FILE` on that device. Use the full active release ID for CURRENT, the original basename for BACKUP and the exported copy's lowercase SHA-256 for SHA256. The script checks the local file's type, permissions, header, age (at most 24 hours) and digest.
 

@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from pydantic import ValidationError
 
-from . import protocol, subscription
+from . import connections, protocol, subscription
 from .config import (
     OPERATIONS,
     GatewayError,
@@ -27,6 +27,7 @@ from .config import (
     digest,
     encode,
 )
+from .connections import ConnectionRoute, Credentials, PublicTransport
 from .vault import Vault
 
 
@@ -126,10 +127,12 @@ class Gateway:
         clock: Callable[[], float] = time.time,
         vault: Vault | None = None,
         transport: httpx.BaseTransport | None = None,
+        credentials: Credentials | None = None,
     ):
         self.connect = connect
         self.clock = clock
         self.transport = transport
+        self.credentials = credentials
         if isinstance(profiles, Profiles):
             vault = vault or Vault(profiles.path)
             profiles = profiles.routes
@@ -147,7 +150,18 @@ class Gateway:
             if write:
                 db.commit()
 
+    def _available(self, db: sqlite3.Connection) -> dict[str, Route]:
+        routes = self.routes.copy()
+        if self.credentials:
+            for route in connections.load(db):
+                if route.id in routes:
+                    raise GatewayError("invalid_config")
+                routes[route.id] = route
+        return routes
+
     def _stamp(self, route: Route) -> str:
+        if isinstance(route, ConnectionRoute):
+            return self.credentials.stamp(route, int(self.clock())) if self.credentials else ""
         if route.kind == "local":
             from .local import available
 
@@ -186,8 +200,15 @@ class Gateway:
             usage = _usage(db, now)
             usage["attempts_last_minute"] = _recent_attempts(db, now)[0]
             last = db.execute("SELECT code FROM gateway_attempts ORDER BY id DESC LIMIT 1").fetchone()
+            available = self._available(db)
+            if self.credentials:
+                usage["unpriced"] = db.execute(
+                    """SELECT COUNT(*) FROM gateway_unpriced u JOIN gateway_attempts a ON a.id=u.attempt_id
+                    WHERE a.day=? AND a.state<>'unsent'""",
+                    (usage["day"],),
+                ).fetchone()[0]
         routes = []
-        for route in self.routes.values():
+        for route in available.values():
             display = route.model
             try:
                 grant = self._stamp(route)
@@ -209,29 +230,46 @@ class Gateway:
                     "ready": bool(grant),
                     "input_micros": route.input_micros,
                     "output_micros": route.output_micros,
+                    **({"connection": route.public()} if isinstance(route, ConnectionRoute) else {}),
                 }
             )
         return {
             "config": policy.settings.model_dump(),
+            **({"can_remember": self.credentials.can_remember} if self.credentials else {}),
             "routes": routes,
             "revision": policy.revision,
             "usage": usage,
             "last_code": last[0] if last else None,
         }
 
-    def _route(self, settings: Settings, operation: Operation) -> Route:
+    def _route(
+        self, settings: Settings, operation: Operation, pending: ConnectionRoute | None = None
+    ) -> Route:
         if operation not in OPERATIONS:
             raise GatewayError("invalid_config")
         selected = getattr(settings, operation)
         if not selected:
             raise GatewayError("disabled")
-        route = self.routes.get(selected)
+        if pending and selected == pending.id:
+            route = pending
+        elif self.credentials and selected.startswith("web-"):
+            with self._db() as db:
+                route = self._available(db).get(selected)
+        else:
+            route = self.routes.get(selected)
         if not route or operation not in route.operations:
             raise GatewayError("invalid_config")
-        if (route.paid and not settings.allow_paid) or (
-            route.kind == "plan" and not settings.allow_plan
+        if (
+            (route.paid or route.unpriced)
+            and not settings.allow_paid
+            or (route.kind == "plan" and not settings.allow_plan)
         ):
             raise GatewayError("consent")
+        if isinstance(route, ConnectionRoute) and settings.daily_calls:
+            if not route.remember and settings.background:
+                raise GatewayError("connection_foreground")
+            if route.unpriced and settings.daily_cost_micros:
+                raise GatewayError("connection_prices")
         return route
 
     def require_ready(self, operation: Operation, *, expected_revision: int) -> Route:
@@ -254,6 +292,18 @@ class Gateway:
         expected_revision: int | None = None,
         on_save: Callable[[sqlite3.Connection, int, bool], None] | None = None,
     ) -> dict:
+        self.save_settings(config, expected_revision=expected_revision, on_save=on_save)
+        return self.status()
+
+    def save_settings(
+        self,
+        config: dict,
+        *,
+        expected_revision: int | None = None,
+        on_save: Callable[[sqlite3.Connection, int, bool], None] | None = None,
+        pending: ConnectionRoute | None = None,
+    ) -> int:
+        """Return the committed revision without a fallible post-commit status read."""
         try:
             settings = Settings.model_validate(config)
         except ValidationError:
@@ -262,7 +312,7 @@ class Gateway:
         recipients: set[str] = set()
         for operation in OPERATIONS:
             if settings.daily_calls and getattr(settings, operation):
-                route = self._route(settings, operation)
+                route = self._route(settings, operation, pending)
                 grant = self._stamp(route)
                 if not grant:
                     raise GatewayError("credential")
@@ -281,7 +331,7 @@ class Gateway:
                 for operation in OPERATIONS:
                     selected = getattr(settings, operation)
                     if selected and selected != getattr(prior.settings, operation):
-                        self._route(settings, operation)
+                        self._route(settings, operation, pending)
             # Every new recipient, including the first, needs fresh source consent.
             # Retain the last recipient set while disabled to detect changes on re-enable.
             previous = set(prior.bindings.get("recipients", ()))
@@ -304,7 +354,7 @@ class Gateway:
                 db.execute("DELETE FROM gateway_pauses")
             if on_save is not None:
                 on_save(db, revision, reauthorize)
-        return self.status()
+        return revision
 
     def _binding(self, route: Route, policy: _Policy, operation: Operation) -> str:
         grant = self._stamp(route)
@@ -370,6 +420,7 @@ class Gateway:
             "model": route.model,
             "kind": route.kind,
             "paid": route.paid,
+            **({"connection": route.public()} if isinstance(route, ConnectionRoute) else {}),
             "max_output_tokens": route.max_output_tokens,
             "max_cost_micros": cost,
         }
@@ -382,12 +433,15 @@ class Gateway:
         with self._db(write=True) as db:
             now = int(self.clock())
             self._check_capacity(db, key, route, policy.revision, cost, now)
-            return db.execute(
+            attempt = db.execute(
                 """INSERT INTO gateway_attempts
                 (task_key,route_id,operation,revision,started_at,day,state,code,cost_micros)
                 VALUES (?,?,?,?,?,?,'reserved','pending',?)""",
                 (key, route.id, operation, policy.revision, now, _day(now), cost),
             ).lastrowid
+            if route.unpriced:
+                db.execute("INSERT INTO gateway_unpriced VALUES(?)", (attempt,))
+            return attempt
 
     def _finish(
         self,
@@ -465,7 +519,11 @@ class Gateway:
             try:
                 _check_access(authorize)
                 bearer = ""
-                if route.auth == "system":
+                if isinstance(route, ConnectionRoute):
+                    if not self.credentials:
+                        raise GatewayError("credential")
+                    bearer = self.credentials.bearer(route, grant, int(self.clock()))
+                elif route.auth == "system":
                     bearer = subscription.token(
                         route, self.vault, grant, int(self.clock()), self.transport
                     )
@@ -473,7 +531,10 @@ class Gateway:
                 if self.revision() != policy.revision:
                     raise GatewayError("stale")
                 _check_access(authorize)
-                result = protocol.send(route, query, receipt, bearer, self.transport)
+                transport = self.transport
+                if isinstance(route, ConnectionRoute) and transport is None:
+                    transport = PublicTransport()
+                result = protocol.send(route, query, receipt, bearer, transport)
                 _check_access(authorize)
                 self._binding(route, policy, operation)
                 if self.revision() != policy.revision:

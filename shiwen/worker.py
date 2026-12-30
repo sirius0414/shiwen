@@ -26,6 +26,7 @@ from . import (
     wiki,
 )
 from .db import Database, Problem, digest, encode, insert, one, prefs, rows, update, val
+from .distill.session import expire as expire_distillation
 from .gateway import Gateway, GatewayError, RequestTooLarge, Route, protocol
 from .knowledge import Analysis, Message
 from .privacy import safe_for_model
@@ -642,6 +643,7 @@ class Pipeline:
             tick = time.monotonic()
             if tick >= self._cleanup_due:
                 db.execute("DELETE FROM comparison_drafts WHERE created_at<=?", (at - 7 * 86400,))
+                expire_distillation(db, at)
                 self._cleanup_due = tick + 60
             # Interleave one bounded index page between regular tasks. Never interrupt
             # a model call or hold its lease while another job repairs an index.

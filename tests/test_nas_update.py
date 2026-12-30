@@ -506,6 +506,29 @@ def test_storage_contract_is_independent_of_location(context, tmp_path):
     assert get(a) != get(b)
 
 
+def test_extraction_upgrade_is_directional_and_pinned_to_both_contracts(context, monkeypatch):
+    m, engine = context
+    before, after = m.EXTEND_17
+    assert before != after
+    pair = {I: before, J: after}
+    monkeypatch.setitem(m.compatible.__globals__, "contract", pair.__getitem__)
+    activate(m)
+    m.undo(B)
+    assert engine.active[OLD] == "running" and engine.names == {m.ACTIVE: OLD}
+    for left, right in [(after, before), (before, B), (A, after)]:
+        pair.update({I: left, J: right})
+        with pytest.raises(m.Failed, match="Storage changes"):
+            m.compatible(I, J)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Linux release inputs use LF line endings")
+def test_extraction_storage_contract_matches_packaged_sources(context):
+    m, _ = context
+    code = m.CONTRACT.replace("'/opt/shiwen/runtime/shiwen'", repr(str(HERE.parents[1] / "shiwen")))
+    actual = subprocess.check_output([sys.executable, "-I", "-B", "-c", code], text=True)
+    assert actual.strip() == m.EXTEND_17[1]
+
+
 @pytest.mark.skipif(os.name == "nt", reason="Linux NAS backup permissions")
 def test_export_verification_rejects_stale_invalid_or_substituted_files(context, tmp_path):
     m, _ = context

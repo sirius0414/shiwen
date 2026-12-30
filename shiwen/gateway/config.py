@@ -174,6 +174,14 @@ class Route(_Closed):
         return bool(self.input_micros or self.output_micros)
 
     @property
+    def chat_completions(self) -> bool:
+        return self.kind == "compatible"
+
+    @property
+    def unpriced(self) -> bool:
+        return False
+
+    @property
     def profile_label(self) -> str | None:
         return (self.profile or "default") if self.kind == "plan" else None
 

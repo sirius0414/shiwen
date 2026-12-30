@@ -529,8 +529,18 @@ export type ModelConfig = Record<Operation, string | null> & {
 };
 export type Models = {
   config: ModelConfig;
+  can_remember?: boolean;
   routes: {
     id: string;
+    connection?: {
+      label: string;
+      protocol: "responses" | "chat";
+      base_url: string;
+      remember: boolean;
+      format: "json_schema" | "json_object";
+      version: string;
+      unpriced: boolean;
+    };
     kind: "api" | "compatible" | "plan" | "local";
     input_micros: number | null;
     output_micros: number | null;
@@ -542,6 +552,7 @@ export type Models = {
     ready: boolean;
   }[];
   usage: {
+    unpriced?: number;
     day: string;
     calls: number;
     attempts_last_minute: number;

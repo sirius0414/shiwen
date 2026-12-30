@@ -26,10 +26,12 @@ type Route = Models["routes"][number];
 function Recipient({ route, review = false }: { route: Route; review?: boolean }) {
   const { t } = useLocale();
   const name = route.display_name || route.model;
-  const title = [route.id, route.profile, name === route.id ? null : name].filter(Boolean).join(" · ");
+  const title = [route.connection?.label ?? route.id, route.profile, name === route.id ? null : name]
+    .filter(Boolean)
+    .join(" · ");
   return (
     <div className="model-row">
-      <details open={route.paid}>
+      <details open={route.paid || !!route.connection}>
         <summary>
           {t(review ? "previewReview" : "previewRecipient")} · {title} · {t(`route_${route.kind}`)}
         </summary>

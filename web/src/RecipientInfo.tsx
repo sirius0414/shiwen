@@ -5,6 +5,7 @@ import type { Locale } from "./models";
 import "./styles/feedback.css";
 
 export function recipientName(route: Recipient) {
+  if (route.connection) return [route.connection.label, route.connection.base_url, route.model].join(" · ");
   return [route.id, route.profile, route.model === route.id ? null : route.model].filter(Boolean).join(" · ");
 }
 

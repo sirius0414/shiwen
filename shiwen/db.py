@@ -292,6 +292,15 @@ def initialize_connection(db: sqlite3.Connection) -> None:
                    ))""")
         _script(db, "wiki.sql")
         _script(db, "maintenance.sql")
+        if (
+            val(
+                db,
+                "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN ('gateway_connections','gateway_unpriced')",
+            )
+            != 2
+        ):
+            _script(db, "gateway/schema.sql")
+        _script(db, "distill/schema.sql")
         if 0 < version < 14 and "request_id" not in {
             r[1] for r in db.execute("PRAGMA table_info(backfills)")
         }:

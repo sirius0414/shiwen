@@ -113,7 +113,7 @@ def generation(route: Route, instructions: str, payload: dict, schema: dict) -> 
     if route.format == "json_object":
         instructions += "\nReturn only a JSON object matching this schema:\n"
         instructions += _validate_query(route, schema).decode()
-    if route.kind == "compatible":
+    if route.chat_completions:
         fmt = {"type": route.format}
         if route.format == "json_schema":
             fmt["json_schema"] = contract
@@ -135,7 +135,7 @@ def generation(route: Route, instructions: str, payload: dict, schema: dict) -> 
             "format": {"type": route.format, **(contract if route.format == "json_schema" else {})}
         },
     }
-    if route.kind == "api":
+    if route.kind != "plan":
         data["max_output_tokens"] = route.max_output_tokens
     return Query("/responses", _validate_query(route, data), validator)
 
@@ -304,7 +304,7 @@ def send(
             raise GatewayError("invalid_output")
         if query.count:
             return _vectors(body, query.count, route.dimensions)
-        value = _chat(body) if route.kind == "compatible" else _text(body)
+        value = _chat(body) if query.path == "/chat/completions" else _text(body)
         if not isinstance(value, str):
             raise GatewayError("invalid_output")
         result = decode(value)
@@ -315,7 +315,7 @@ def send(
     except Unresolvable:
         raise GatewayError("invalid_config") from None
     except GatewayError as error:
-        if not accepted and error.code == "offline":
+        if not accepted and error.code in ("offline", "connection_url"):
             receipt.refused_before_inference = True
         raise
     except (

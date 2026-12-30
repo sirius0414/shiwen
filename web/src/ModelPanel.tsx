@@ -9,6 +9,7 @@ import { repeatedRows } from "./searchRows";
 import { useSemanticSearch, type Area } from "./useSemanticSearch";
 import { SearchCue } from "./Shared";
 import { CatalogBuilder } from "./CatalogBuilder";
+import { ApiConnections, protocolName } from "./ApiConnections";
 import { Alert, Empty, Result } from "./ui";
 
 const operations: Operation[] = ["generate", "verify", "embed"];
@@ -30,13 +31,16 @@ export function ModelRow({ route }: { route: ModelRoute }) {
     <div className="model-row">
       <div className="between wrap">
         <b>
-          {route.id} · {t(`route_${route.kind}`)}
+          {route.connection?.label ?? route.id} ·{" "}
+          {route.connection ? protocolName(route.connection) : t(`route_${route.kind}`)}
         </b>
         <span className={"chip" + (!route.ready ? " warn" : "")}>
           {t(route.ready ? "routeReady" : "routeNotReady")}
         </span>
       </div>
       <code>{destination(route)}</code>
+      {route.connection && <small>{route.connection.base_url}</small>}
+      {route.connection?.unpriced && <small>{t("feedbackUnmetered")}</small>}
       <small>{route.operations.map((op) => t(`operation_${op}`)).join(" · ")}</small>
       {route.paid && route.input_micros !== null && (
         <small>
@@ -55,6 +59,7 @@ function ModelForm({ data, reload }: { data: Models; reload: () => void }) {
   const { refresh, session } = useWorkspace();
   const { busy, run, error } = useAction();
   const { routes, usage, config } = data;
+  const catalog = routes.filter((r) => !r.connection);
   const money = new Intl.NumberFormat(locale, {
     style: "currency",
     currency: "USD",
@@ -102,13 +107,18 @@ function ModelForm({ data, reload }: { data: Models; reload: () => void }) {
           </div>
           <div>
             <dt>{t("cost")}</dt>
-            <dd>{money.format(usage.cost_micros / unit)}</dd>
+            <dd>
+              {usage.unpriced && usage.unpriced === usage.calls
+                ? t("connectionUnpriced")
+                : money.format(usage.cost_micros / unit)}
+            </dd>
           </div>
           <div>
             <dt>{t("unknownUsage")}</dt>
             <dd>{n(usage.uncertain)}</dd>
           </div>
         </dl>
+        {!!usage.unpriced && <small>{t("connectionSkippedCosts", { count: usage.unpriced })}</small>}
         {usage.attempts_last_minute != null && (
           <>
             <small>
@@ -129,17 +139,11 @@ function ModelForm({ data, reload }: { data: Models; reload: () => void }) {
         <p>{t("modelDemo")}</p>
       ) : (
         <>
-          {!routes.length && (
-            <div className="stack">
-              <p>{t("noRoutes")}</p>
-              <code className="code">python -m shiwen.gateway --help</code>
-            </div>
-          )}
-          {routes.length > 0 && (
+          {catalog.length > 0 && (
             <section className="stack">
               <h3>{t("catalog")}</h3>
               <small>{t("readiness")}</small>
-              {routes.map((route) => (
+              {catalog.map((route) => (
                 <ModelRow key={route.id} route={route} />
               ))}
             </section>
@@ -156,7 +160,9 @@ function ModelForm({ data, reload }: { data: Models; reload: () => void }) {
                       .filter((route) => route.operations.includes(op))
                       .map((route) => (
                         <option key={route.id} value={route.id}>
-                          {route.id} · {t(`route_${route.kind}`)} · {destination(route)}
+                          {route.connection?.label ?? route.id} ·{" "}
+                          {route.connection ? protocolName(route.connection) : t(`route_${route.kind}`)} ·{" "}
+                          {destination(route)}
                         </option>
                       ))}
                   </select>
@@ -252,9 +258,14 @@ export function ModelPanel() {
     <section className="stack">
       <h2>{t("models")}</h2>
       <p className="subtext">{t("modelOverview")}</p>
-      {!session.demo && <CatalogBuilder />}
       <Result resource={data}>
-        {(value) => <ModelForm key={value.revision} data={value} reload={data.refresh} />}
+        {(value) => (
+          <>
+            {!session.demo && !session.temporary && <ApiConnections data={value} reload={data.refresh} />}
+            {!session.demo && <CatalogBuilder />}
+            <ModelForm key={value.revision} data={value} reload={data.refresh} />
+          </>
+        )}
       </Result>
     </section>
   );

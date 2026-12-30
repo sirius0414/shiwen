@@ -4,6 +4,7 @@ import { api, ApiError, requestInference, useAction } from "./api";
 import { useWorkspace } from "./context";
 import { useLocale, type Key } from "./i18n";
 import { generator, checkRecipient, type Recipient } from "./generation";
+import { recipientName } from "./RecipientInfo";
 import type { Locale, Models } from "./models";
 import { Alert, Loading, Text } from "./ui";
 import "./styles/compare.css";
@@ -81,7 +82,6 @@ async function loadPreview(pair: Pair, locale: Locale, signal: AbortSignal): Pro
 function Inputs({ preview }: { preview: Preview }) {
   const { t, locale } = useLocale();
   const { route, payload, proposal } = preview;
-  const destination = [route.id, route.profile, route.model === route.id ? null : route.model];
   const cost = new Intl.NumberFormat(locale, {
     style: "currency",
     currency: "USD",
@@ -116,7 +116,7 @@ function Inputs({ preview }: { preview: Preview }) {
         <b>
           {t("previewRecipient")} · {t(`route_${route.kind}`)}
         </b>
-        <bdi>{destination.filter(Boolean).join(" · ")}</bdi>
+        <bdi>{recipientName(route)}</bdi>
         <small>
           {t("compareLanguage")} · {payload.locale === "zh-CN" ? "简体中文" : "English"}
           {route.kind !== "plan" && " · " + t("compareTokens", { count: route.max_output_tokens })}
@@ -125,6 +125,7 @@ function Inputs({ preview }: { preview: Preview }) {
           <b>{t("compareCost", { cost: cost.format(route.max_cost_micros / 1_000_000) })}</b>
         )}
         {!proposal && route.kind === "plan" && <small>{t("previewPlan")}</small>}
+        {!proposal && route.connection?.unpriced && <small>{t("feedbackUnmetered")}</small>}
       </div>
     </>
   );

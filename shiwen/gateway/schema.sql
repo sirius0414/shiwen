@@ -5,6 +5,11 @@ CREATE TABLE IF NOT EXISTS gateway_settings (
     bindings TEXT NOT NULL
 );
 
+-- Browser-managed metadata is local to this installation and contains no bearer credentials.
+CREATE TABLE IF NOT EXISTS gateway_connections (
+    id TEXT PRIMARY KEY, definition TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS gateway_attempts (
     id INTEGER PRIMARY KEY,
     task_key TEXT NOT NULL,
@@ -22,6 +27,9 @@ CREATE TABLE IF NOT EXISTS gateway_attempts (
     output_tokens INTEGER
 );
 CREATE INDEX IF NOT EXISTS gateway_by_day ON gateway_attempts(day);
+CREATE TABLE IF NOT EXISTS gateway_unpriced (
+    attempt_id INTEGER PRIMARY KEY REFERENCES gateway_attempts(id) ON DELETE CASCADE
+);
 CREATE INDEX IF NOT EXISTS gateway_by_time ON gateway_attempts(started_at);
 CREATE UNIQUE INDEX IF NOT EXISTS gateway_once ON gateway_attempts(task_key)
     WHERE state <> 'unsent';

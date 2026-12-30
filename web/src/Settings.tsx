@@ -4,6 +4,7 @@ import {
   Database,
   Download,
   Files,
+  FlaskConical,
   LogOut,
   Monitor,
   Palette,
@@ -22,6 +23,7 @@ import { AccountSecurity } from "./AccountSecurity";
 import { useWorkspace } from "./context";
 import { dayOf, midnight, shift, useLocale } from "./i18n";
 import { ModelPanel } from "./ModelPanel";
+import { Distillation } from "./Distillation";
 import { PracticeChecks } from "./Shared";
 import { backupIssues } from "./strings/settings";
 import type { Admin, ExclusionReceipt, Settings } from "./models";
@@ -35,6 +37,7 @@ const sections = [
   ["models", SlidersHorizontal],
   ["jobs", Workflow],
   ["manage", Database],
+  ["distillation", FlaskConical],
   ["appearance", Palette],
 ] as const;
 type Section = (typeof sections)[number][0];
@@ -99,6 +102,8 @@ export function Preferences() {
             <Appearance />
           ) : section === "models" ? (
             <ModelPanel />
+          ) : section === "distillation" ? (
+            <Distillation />
           ) : (
             <Result resource={data}>
               {(admin) => (

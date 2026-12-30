@@ -2,7 +2,7 @@ import { ApiError } from "./api";
 import type { Models } from "./models";
 
 export type Generator = Models["routes"][number];
-export type Recipient = Pick<Generator, "id" | "kind" | "model" | "profile" | "paid"> & {
+export type Recipient = Pick<Generator, "id" | "kind" | "model" | "profile" | "paid" | "connection"> & {
   max_cost_micros: number;
   max_output_tokens: number;
 };
@@ -13,7 +13,7 @@ export function generator({ config, routes }: Models): Generator | undefined {
     !route?.ready ||
     !route.operations.includes("generate") ||
     !config.daily_calls ||
-    (route.paid && !config.allow_paid) ||
+    ((route.paid || route.connection?.unpriced) && !config.allow_paid) ||
     (route.kind === "plan" && !config.allow_plan)
   )
     return undefined;
@@ -27,6 +27,7 @@ export function checkRecipient(recipient: Recipient, route: Generator) {
     recipient.kind !== route.kind ||
     recipient.model !== route.model ||
     recipient.paid !== route.paid ||
+    recipient.connection?.version !== route.connection?.version ||
     (recipient.profile ?? null) !== (route.profile ?? null)
   )
     throw new ApiError("stale_config");
