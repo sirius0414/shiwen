@@ -54,17 +54,78 @@ export function ModelRow({ route }: { route: ModelRoute }) {
   );
 }
 
-function ModelForm({ data, reload }: { data: Models; reload: () => void }) {
+function ModelUsage({ data }: { data: Models }) {
   const { t, n, fmt, locale, label } = useLocale();
-  const { refresh, session } = useWorkspace();
-  const { busy, run, error } = useAction();
-  const { routes, usage, config } = data;
-  const catalog = routes.filter((r) => !r.connection);
+  const { usage, config } = data;
   const money = new Intl.NumberFormat(locale, {
     style: "currency",
     currency: "USD",
     maximumFractionDigits: 6,
   });
+  return (
+    <section className="setting-row">
+      <div className="between wrap">
+        <h3>{t("todayUsage")}</h3>
+        <small>
+          {fmt(usage.day, "day")} · {t("beijing")}
+        </small>
+      </div>
+      <dl className="usage">
+        <div>
+          <dt>{t("calls")}</dt>
+          <dd>
+            {n(usage.calls)} / {n(config.daily_calls)}
+          </dd>
+        </div>
+        <div>
+          <dt>{t("modelTokens")}</dt>
+          <dd>
+            {n(usage.input_tokens)} / {n(usage.output_tokens)}
+          </dd>
+        </div>
+        <div>
+          <dt>{t("cost")}</dt>
+          <dd>
+            {usage.unpriced && usage.unpriced === usage.calls
+              ? t("connectionUnpriced")
+              : money.format(usage.cost_micros / unit)}
+          </dd>
+        </div>
+      </dl>
+      {!!usage.uncertain && (
+        <small>
+          {t("unknownUsage")} · {n(usage.uncertain)}
+        </small>
+      )}
+      {!!usage.unpriced && usage.unpriced !== usage.calls && (
+        <small>{t("connectionSkippedCosts", { count: usage.unpriced })}</small>
+      )}
+      <details className="usage-details">
+        <summary>{t("usageDetails")}</summary>
+        <div className="stack tight">
+          <small>
+            {t("lastResult")} · {data.last_code ? label(data.last_code, data.last_code) : t("noUsage")}
+          </small>
+          {usage.attempts_last_minute != null && (
+            <>
+              <small>
+                {t("recentAttempts")} · {n(usage.attempts_last_minute)} / {n(config.calls_per_minute)}
+              </small>
+              <small>{t("attemptsHelp")}</small>
+            </>
+          )}
+        </div>
+      </details>
+    </section>
+  );
+}
+
+function ModelForm({ data, reload }: { data: Models; reload: () => void }) {
+  const { t } = useLocale();
+  const { refresh } = useWorkspace();
+  const { busy, run, error } = useAction();
+  const { routes, config } = data;
+  const catalog = routes.filter((r) => !r.connection);
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const fields = new FormData(e.currentTarget);
@@ -91,182 +152,157 @@ function ModelForm({ data, reload }: { data: Models; reload: () => void }) {
   }
   return (
     <>
-      <section className="setting-row">
-        <div className="between wrap">
-          <h3>{t("todayUsage")}</h3>
-          <small>
-            {fmt(usage.day, "day")} · {t("beijing")}
-          </small>
-        </div>
-        <dl className="usage">
-          <div>
-            <dt>{t("calls")}</dt>
-            <dd>
-              {n(usage.calls)} / {n(config.daily_calls)}
-            </dd>
-          </div>
-          <div>
-            <dt>{t("cost")}</dt>
-            <dd>
-              {usage.unpriced && usage.unpriced === usage.calls
-                ? t("connectionUnpriced")
-                : money.format(usage.cost_micros / unit)}
-            </dd>
-          </div>
-          <div>
-            <dt>{t("unknownUsage")}</dt>
-            <dd>{n(usage.uncertain)}</dd>
-          </div>
-        </dl>
-        {!!usage.unpriced && <small>{t("connectionSkippedCosts", { count: usage.unpriced })}</small>}
-        {usage.attempts_last_minute != null && (
-          <>
-            <small>
-              {t("recentAttempts")} · {n(usage.attempts_last_minute)} / {n(config.calls_per_minute)}
-            </small>
-            <small>{t("attemptsHelp")}</small>
-          </>
-        )}
-        <small>
-          {t("priceInput")} {n(usage.input_tokens)} · {t("priceOutput")} {n(usage.output_tokens)} tokens
-        </small>
-        <small>
-          {t("lastResult")} · {data.last_code ? label(data.last_code, data.last_code) : t("noUsage")}
-        </small>
-      </section>
       <p className="notice warn">{t("scopeRestriction")}</p>
-      {session.demo ? (
-        <p>{t("modelDemo")}</p>
-      ) : (
-        <>
-          {catalog.length > 0 && (
-            <section className="stack">
-              <h3>{t("catalog")}</h3>
-              <small>{t("readiness")}</small>
-              {catalog.map((route) => (
-                <ModelRow key={route.id} route={route} />
-              ))}
-            </section>
-          )}
-          <form onSubmit={submit} className="stack">
-            <fieldset className="stack">
-              <legend>{t("modelDestination")}</legend>
-              {operations.map((op) => (
-                <label key={op}>
-                  {t(`operation_${op}`)}
-                  <select name={op} defaultValue={config[op] ?? ""}>
-                    <option value="">{t(op === "embed" ? "offSearch" : "offRules")}</option>
-                    {routes
-                      .filter((route) => route.operations.includes(op))
-                      .map((route) => (
-                        <option key={route.id} value={route.id}>
-                          {route.connection?.label ?? route.id} ·{" "}
-                          {route.connection ? protocolName(route.connection) : t(`route_${route.kind}`)} ·{" "}
-                          {destination(route)}
-                        </option>
-                      ))}
-                  </select>
-                </label>
-              ))}
-            </fieldset>
-            <fieldset>
-              <legend>{t("modelConsent")}</legend>
-              <label className="check">
-                <input name="background" type="checkbox" defaultChecked={config.background} />
-                {t("modelBackground")}
-              </label>
-              <label className="check">
-                <input name="allow_paid" type="checkbox" defaultChecked={config.allow_paid} />
-                {t("paidConsent")}
-              </label>
-              <label className="check">
-                <input name="allow_plan" type="checkbox" defaultChecked={config.allow_plan} />
-                {t("planConsent")}
-              </label>
-              <a
-                href="https://chatgpt.com/settings/usage"
-                className="text"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                {t("planUsage")}
-                <ExternalLink aria-hidden="true" size={14} />
-              </a>
-            </fieldset>
-            <div className="two">
-              <label>
-                {t("dailyCalls")}
-                <input
-                  type="number"
-                  min={0}
-                  max={100000}
-                  name="daily_calls"
-                  defaultValue={config.daily_calls}
-                  required
-                />
-              </label>
-              <label>
-                {t("rpm")}
-                <input
-                  type="number"
-                  min={1}
-                  max={600}
-                  name="calls_per_minute"
-                  defaultValue={config.calls_per_minute}
-                  required
-                />
-              </label>
-              <label>
-                {t("costLimit")}
-                <input
-                  type="number"
-                  min={0}
-                  max={100000}
-                  step={0.000001}
-                  name="cost"
-                  defaultValue={config.daily_cost_micros / unit}
-                  required
-                />
-              </label>
-              <label>
-                {t("overBudget")}
-                <select name="on_limit" defaultValue={config.on_limit}>
-                  <option value="pause">{t("pauseModel")}</option>
-                  <option value="rules">{t("rulesMode")}</option>
-                </select>
-              </label>
-            </div>
-            <small>{t("disableCalls")}</small>
-            <p className="notice warn">{t("routeWarning")}</p>
-            <Alert error={error} retry={error?.code === "stale_config" ? reload : undefined} />
-            <div className="buttons end">
-              <button className="primary" type="submit" disabled={busy}>
-                {t(busy ? "saving" : "save")}
-              </button>
-            </div>
-          </form>
-        </>
+      {catalog.length > 0 && (
+        <section className="stack">
+          <h3>{t("catalog")}</h3>
+          <small>{t("readiness")}</small>
+          {catalog.map((route) => (
+            <ModelRow key={route.id} route={route} />
+          ))}
+        </section>
       )}
+      <form onSubmit={submit} className="stack">
+        <fieldset className="stack">
+          <legend>{t("modelDestination")}</legend>
+          {operations.map((op) => (
+            <label key={op}>
+              {t(`operation_${op}`)}
+              <select name={op} defaultValue={config[op] ?? ""}>
+                <option value="">{t(op === "embed" ? "offSearch" : "offRules")}</option>
+                {routes
+                  .filter((route) => route.operations.includes(op))
+                  .map((route) => (
+                    <option key={route.id} value={route.id}>
+                      {route.connection?.label ?? route.id} ·{" "}
+                      {route.connection ? protocolName(route.connection) : t(`route_${route.kind}`)} ·{" "}
+                      {destination(route)}
+                    </option>
+                  ))}
+              </select>
+            </label>
+          ))}
+        </fieldset>
+        <fieldset>
+          <legend>{t("modelConsent")}</legend>
+          <label className="check">
+            <input name="background" type="checkbox" defaultChecked={config.background} />
+            {t("modelBackground")}
+          </label>
+          <label className="check">
+            <input name="allow_paid" type="checkbox" defaultChecked={config.allow_paid} />
+            {t("paidConsent")}
+          </label>
+          <label className="check">
+            <input name="allow_plan" type="checkbox" defaultChecked={config.allow_plan} />
+            {t("planConsent")}
+          </label>
+          <a
+            href="https://chatgpt.com/settings/usage"
+            className="text"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            {t("planUsage")}
+            <ExternalLink aria-hidden="true" size={14} />
+          </a>
+        </fieldset>
+        <div className="two">
+          <label>
+            {t("dailyCalls")}
+            <input
+              type="number"
+              min={0}
+              max={100000}
+              name="daily_calls"
+              defaultValue={config.daily_calls}
+              required
+            />
+          </label>
+          <label>
+            {t("rpm")}
+            <input
+              type="number"
+              min={1}
+              max={600}
+              name="calls_per_minute"
+              defaultValue={config.calls_per_minute}
+              required
+            />
+          </label>
+          <label>
+            {t("costLimit")}
+            <input
+              type="number"
+              min={0}
+              max={100000}
+              step={0.000001}
+              name="cost"
+              defaultValue={config.daily_cost_micros / unit}
+              required
+            />
+          </label>
+          <label>
+            {t("overBudget")}
+            <select name="on_limit" defaultValue={config.on_limit}>
+              <option value="pause">{t("pauseModel")}</option>
+              <option value="rules">{t("rulesMode")}</option>
+            </select>
+          </label>
+        </div>
+        <small>{t("disableCalls")}</small>
+        <p className="notice warn">{t("routeWarning")}</p>
+        <Alert error={error} retry={error?.code === "stale_config" ? reload : undefined} />
+        <div className="buttons end">
+          <button className="primary" type="submit" disabled={busy}>
+            {t(busy ? "saving" : "save")}
+          </button>
+        </div>
+      </form>
     </>
   );
 }
-export function ModelPanel() {
+
+function ModelSettings({ data, reload }: { data: Models; reload: () => void }) {
   const { t } = useLocale();
   const { session } = useWorkspace();
+  const selected = data.routes.find((route) => route.id === data.config.generate);
+  if (session.demo)
+    return (
+      <>
+        <p>{t("modelDemo")}</p>
+        <ModelUsage data={data} />
+      </>
+    );
+  return (
+    <>
+      {!session.temporary && <ApiConnections data={data} reload={reload} />}
+      {selected && !selected.connection && !!data.config.daily_calls && (
+        <section className="stack tight">
+          <h3>{t("connectionActive")}</h3>
+          <ModelRow route={selected} />
+        </section>
+      )}
+      <ModelUsage data={data} />
+      <details className="model-advanced">
+        <summary>{t("modelAdvanced")}</summary>
+        <div className="stack">
+          <ModelForm key={data.revision} data={data} reload={reload} />
+          <CatalogBuilder />
+        </div>
+      </details>
+    </>
+  );
+}
+
+export function ModelPanel() {
+  const { t } = useLocale();
   const data = useData<Models>("/models");
   return (
     <section className="stack">
       <h2>{t("models")}</h2>
       <p className="subtext">{t("modelOverview")}</p>
-      <Result resource={data}>
-        {(value) => (
-          <>
-            {!session.demo && !session.temporary && <ApiConnections data={value} reload={data.refresh} />}
-            {!session.demo && <CatalogBuilder />}
-            <ModelForm key={value.revision} data={value} reload={data.refresh} />
-          </>
-        )}
-      </Result>
+      <Result resource={data}>{(value) => <ModelSettings data={value} reload={data.refresh} />}</Result>
     </section>
   );
 }

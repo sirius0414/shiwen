@@ -8,14 +8,17 @@ Shiwen uses local rules when models are disabled. The server makes model calls o
 
 1. Sign in over HTTPS or loopback and open **Data & Settings** → **Models & costs** → **Add API connection**. Name the connection and choose Responses API or Chat Completions. Enter a trusted provider’s public HTTPS base URL with any required prefix such as `/v1`. Leave out credentials, query strings and operation paths.
 2. Enter the API key in its password field. Type the model ID or choose **Load models** to request the list from `/models` at that address. Manual entry works when listing is unavailable. Re-enter the key after changing the URL, protocol or storage option.
-3. To enable the extraction default, set the daily request limit and allow provider charges. **Output format and costs** lets you choose the structured output format and specify input and output rates per million tokens. A monetary cap requires both rates. Without rates, only the request and frequency limits apply. Your provider may still charge you.
-4. Choose **Save connection**. Saving makes no model requests. Activating a connection turns off background model processing. A change of recipient or key requires fresh source permissions. **Test connection** sends one live generation request without personal material. It checks the JSON answer to a random arithmetic problem and shows usage. This request counts toward the limit and may incur charges.
+3. Choose **Reasoning effort** below the model ID. **Provider default** omits the effort parameter. Tests and extraction use the same setting. Supported levels vary by model. Higher effort can take longer and use more tokens. Select **Reasoning effort** on a saved connection to change it.
+4. To enable the extraction default, set the daily request limit and allow provider charges. **Output format and costs** lets you choose the structured output format and specify input and output rates per million tokens. A monetary cap requires both rates. Without rates, only the request and frequency limits apply. Your provider may still charge you.
+5. Choose **Save connection**. Saving makes no model requests. Activating a connection turns off background model processing. A change of recipient or key requires fresh source permissions. **Test connection** sends one live generation request without personal material. It checks the JSON answer to a random arithmetic problem and shows usage. This request counts toward the limit and may incur charges.
+
+**Load models** only reads the list. If a test fails, follow the message on the connection to check the model ID, protocol, reasoning effort or output format. Tests never retry automatically. When **Key needed** appears, choose **Re-enter API key** to keep the other settings. Rate limits, model selection by operation and background processing are under **Advanced settings**.
 
 By default the server holds the key in memory for the current login. Enter it again after logout, expiry or restart. On servers with a system credential store, you can opt into encrypted storage across logins. The standard NAS container uses session keys. Portable backups exclude connections and keys. Editing or removing a connection in **Models & costs** preserves usage history.
 
 ## Set up the file catalog
 
-Open **Data & Settings** → **Models & costs** → **Create a model catalog file** in your browser. Keep API keys, passwords and tokens out of all fields.
+Skip this section for browser API connections. For manual deployment, open **Data & Settings** → **Models & costs** → **Advanced settings** → **Export a file for manual setup**. Keep API keys, passwords and tokens out of all fields.
 
 1. Select **Add a model**, choose a service, enter its model ID, operations and actual rates, then select **Add to draft**. Give embeddings a separate route.
 2. Select **Review file contents** and check the destination, prices per million tokens and operations.

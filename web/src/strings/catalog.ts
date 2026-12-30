@@ -1,8 +1,8 @@
 export const fileCatalog = {
-  fileTitle: ["创建模型目录文件", "Create a model catalog file"],
+  fileTitle: ["导出手动部署配置", "Export a file for manual setup"],
   fileIntro: [
-    "在浏览器里新建 models.local.json。离开此设置页会清空草稿。不会上传、连接模型或更改当前配置。",
-    "Build a new models.local.json in this browser. Leaving this settings page clears the draft. Nothing is uploaded, connected or applied.",
+    "用网页添加 API 连接可跳过此项。这里仅为手动部署生成 models.local.json，不会更改当前配置。离开此页会清空草稿。",
+    "Skip this if you added an API connection in the browser. This tool creates a models.local.json file for manual setup without changing active settings. Leaving this page clears the draft.",
   ],
   fileSafety: [
     "请勿输入密钥、令牌、账号或密码。只用不含个人信息的名称。",

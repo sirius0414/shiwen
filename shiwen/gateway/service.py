@@ -499,6 +499,7 @@ class Gateway:
         background: bool,
         expected_revision: int | None,
         build: Callable[[Route], protocol.Query],
+        response_check: protocol.ResponseCheck | None = None,
     ) -> dict | list[list[float]]:
         policy = self._read()
         if expected_revision is not None and expected_revision != policy.revision:
@@ -513,7 +514,7 @@ class Gateway:
         query = build(route)
         try:
             attempt = self._reserve(task_id, operation, policy, route, query)
-            receipt = protocol.Receipt()
+            receipt = protocol.Receipt(check=response_check or protocol.ResponseCheck())
             started = time.monotonic()
             failure = None
             try:
@@ -564,6 +565,7 @@ class Gateway:
         authorize: Callable[[], bool],
         background: bool = False,
         expected_revision: int | None = None,
+        response_check: protocol.ResponseCheck | None = None,
     ) -> dict:
         if operation not in ("generate", "verify"):
             raise GatewayError("invalid_config")
@@ -574,6 +576,7 @@ class Gateway:
             background=background,
             expected_revision=expected_revision,
             build=lambda route: protocol.generation(route, instructions, payload, schema),
+            response_check=response_check,
         )
 
     def embed(

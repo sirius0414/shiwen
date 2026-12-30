@@ -357,9 +357,12 @@ export const settings = {
   too_large: ["内容超出处理上限。", "Content exceeds the processing limit."],
   disabled_model: ["此模型尚未启用。", "This model is disabled."],
   modelOverview: [
-    "模型调用由服务端统一管理。每个来源还需要单独授权。",
-    "The server manages model requests. Each source needs separate permission.",
+    "测试不会发送对话。提炼前请先授权来源。",
+    "Tests send no conversations. Grant each source permission before extraction.",
   ],
+  modelAdvanced: ["高级设置", "Advanced settings"],
+  modelTokens: ["输入 / 输出 Token", "Input / output tokens"],
+  usageDetails: ["调用详情", "Request details"],
   noRoutes: [
     "当前使用本地规则。添加并启用 API 连接后即可测试模型。",
     "Local rules are active. Add and enable an API connection to test a model.",

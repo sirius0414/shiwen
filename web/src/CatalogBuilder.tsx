@@ -277,7 +277,7 @@ export function CatalogBuilder() {
       <div className="stack">
         <p className="subtext">{t("fileIntro")}</p>
         <div className="between wrap">
-          <b role="status">{t("fileCount", { count: drafts.length })}</b>
+          {drafts.length > 0 && <b role="status">{t("fileCount", { count: drafts.length })}</b>}
           <button
             ref={add}
             type="button"

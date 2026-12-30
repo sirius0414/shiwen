@@ -298,6 +298,7 @@ test("guards settings edits against stale model configurations", async ({ page, 
   });
   await openPage(page, "/#settings");
   await chooseSection(page, "models");
+  await page.locator(".model-advanced > summary").press("Enter");
   await page.getByRole("button", { name: "Save" }).click();
   await expect(page.getByRole("alert")).toContainText("Model settings changed");
   expect(attempt).toMatchObject({

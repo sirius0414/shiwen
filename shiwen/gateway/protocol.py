@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 import httpx
 from jsonschema import Draft202012Validator, SchemaError
@@ -16,6 +17,7 @@ from referencing.exceptions import Unresolvable
 
 from ..privacy import safe_for_model
 from .config import GatewayError, RequestTooLarge, Route, decode, encode
+from .connections import ConnectionRoute
 from .transport import bounded, check, error_code, failure, read_object, request
 
 
@@ -27,11 +29,29 @@ class Query:
     count: int = 0
 
 
+ModelMatch = Literal["exact", "version", "unprefixed", "unreported"]
+
+
+@dataclass
+class ResponseCheck:
+    """Expose only the validation stage and match type, never provider content."""
+
+    model_match: ModelMatch = "unreported"
+    failure: Literal[
+        "connection_response",
+        "connection_model_mismatch",
+        "connection_message",
+        "connection_json",
+        "connection_schema",
+    ] = "connection_response"
+
+
 @dataclass
 class Receipt:
     sent: bool = False
     refused_before_inference: bool = False
     tokens: tuple[int, int] | None = None
+    check: ResponseCheck = field(default_factory=ResponseCheck)
 
     def meter(self, data: dict, path: str):
         info = data.get("usage")
@@ -110,6 +130,7 @@ def generation(route: Route, instructions: str, payload: dict, schema: dict) -> 
     user = {"role": "user", "content": _validate_query(route, payload).decode()}
     _safe_inputs((payload, user["content"]))
     contract = {"name": "shiwen", "schema": schema, "strict": True}
+    effort = route.reasoning_effort if isinstance(route, ConnectionRoute) else None
     if route.format == "json_object":
         instructions += "\nReturn only a JSON object matching this schema:\n"
         instructions += _validate_query(route, schema).decode()
@@ -124,6 +145,8 @@ def generation(route: Route, instructions: str, payload: dict, schema: dict) -> 
             "response_format": fmt,
             "stream": False,
         }
+        if effort:
+            data["reasoning_effort"] = effort
         return Query("/chat/completions", _validate_query(route, data), validator)
     data = {
         "model": route.model,
@@ -137,6 +160,8 @@ def generation(route: Route, instructions: str, payload: dict, schema: dict) -> 
     }
     if route.kind != "plan":
         data["max_output_tokens"] = route.max_output_tokens
+    if effort:
+        data["reasoning"] = {"effort": effort}
     return Query("/responses", _validate_query(route, data), validator)
 
 
@@ -249,6 +274,23 @@ def _vectors(body: dict, count: int, dimensions: int) -> list[list[float]]:
     return [result[n] for n in range(count)]
 
 
+def _match_model(route: Route, reported: object) -> ModelMatch:
+    if not isinstance(reported, str):
+        raise GatewayError("invalid_output")
+    if reported == route.model:
+        return "exact"
+    version = r"-[0-9]{4}-[0-9]{2}-[0-9]{2}"
+    if re.fullmatch(re.escape(route.model) + version, reported):
+        return "version"
+    # A compatible gateway may consume a single routing prefix on the way in.
+    # Never discard a different prefix on the way back or accept arbitrary aliases.
+    if isinstance(route, ConnectionRoute):
+        match = re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/([A-Za-z0-9][A-Za-z0-9:._+-]*)", route.model)
+        if match and re.fullmatch(re.escape(match[1]) + f"(?:{version})?", reported):
+            return "unprefixed"
+    raise GatewayError("invalid_output")
+
+
 def send(
     route: Route,
     query: Query,
@@ -297,18 +339,19 @@ def send(
             accepted = True
             body = _terminal(response) if streaming else read_object(response)
         receipt.meter(body, query.path)
-        model = body.get("model", route.model)
-        if model != route.model and not re.fullmatch(
-            re.escape(route.model) + r"-\d{4}-\d\d-\d\d", model
-        ):
-            raise GatewayError("invalid_output")
+        receipt.check.failure = "connection_model_mismatch"
+        if "model" in body:
+            receipt.check.model_match = _match_model(route, body["model"])
         if query.count:
             return _vectors(body, query.count, route.dimensions)
+        receipt.check.failure = "connection_message"
         value = _chat(body) if query.path == "/chat/completions" else _text(body)
         if not isinstance(value, str):
             raise GatewayError("invalid_output")
+        receipt.check.failure = "connection_json"
         result = decode(value)
         encode(result)  # Reject invalid Unicode escape pairs before any downstream storage.
+        receipt.check.failure = "connection_schema"
         if not query.validator.is_valid(result):
             raise GatewayError("invalid_output")
         return result

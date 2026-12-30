@@ -14,6 +14,7 @@ from .db import Problem, digest, one, uid, val
 from .gateway import GatewayError
 from .gateway import connections as links
 from .gateway.config import digest as gateway_digest
+from .gateway.protocol import ResponseCheck
 from .model_api import ExpectedRevision, _problem, _service, settings_changed
 
 router = APIRouter(prefix="/models/connections")
@@ -39,6 +40,7 @@ class Endpoint(Input):
 class Edit(Endpoint):
     label: Alias
     model: str = Field(min_length=1, max_length=160)
+    reasoning_effort: links.ReasoningEffort | None = None
     format: Literal["json_schema", "json_object"] = "json_schema"
     remember: bool = False
     activate: bool = False
@@ -127,6 +129,13 @@ def save_connection(request: Request, data: Edit):
         raise Problem("invalid_config", 400)
     if bool(data.input_micros) != bool(data.output_micros):
         raise Problem("connection_prices", 400)
+    effort = data.reasoning_effort
+    if (
+        "reasoning_effort" not in data.model_fields_set
+        and old
+        and (old.model, old.protocol, old.base_url) == (data.model.strip(), data.protocol, base)
+    ):
+        effort = old.reasoning_effort
     try:
         new = links.ConnectionRoute(
             id=old.id if old else "web-" + uid(),
@@ -135,6 +144,7 @@ def save_connection(request: Request, data: Edit):
             protocol=data.protocol,
             base_url=base,
             model=data.model.strip(),
+            reasoning_effort=effort,
             format=data.format,
             operations=["generate", "verify"],
             remember=data.remember,
@@ -227,6 +237,7 @@ def test_connection(request: Request, data: Probe):
         except Problem:
             return False
 
+    check = ResponseCheck()
     try:
         result = gateway.generate(
             task_id=task,
@@ -235,8 +246,11 @@ def test_connection(request: Request, data: Probe):
             instructions="Add the two supplied integers. Return only a JSON object with the integer sum in answer.",
             payload={"numbers": numbers},
             schema=_SCHEMA,
+            response_check=check,
         )
     except GatewayError as exc:
+        if exc.code == "invalid_output":
+            raise Problem(check.failure, 400) from None
         raise _problem(exc) from None
     if type(result["answer"]) is not int or result["answer"] != sum(numbers):
         raise Problem("connection_answer", 409)
@@ -250,4 +264,10 @@ def test_connection(request: Request, data: Probe):
         )
         if not receipt["metered"] or route.unpriced:
             receipt["cost_micros"] = None
-    return {"model": route.model, "numbers": numbers, "answer": sum(numbers), "usage": receipt}
+    return {
+        "model": route.model,
+        "model_match": check.model_match,
+        "numbers": numbers,
+        "answer": sum(numbers),
+        "usage": receipt,
+    }

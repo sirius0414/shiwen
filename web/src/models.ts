@@ -518,6 +518,8 @@ export type Admin = {
   exclusions: (ExclusionReceipt & { scope_id: string; thread_id: string })[];
 };
 export type Operation = "generate" | "verify" | "embed";
+export const reasoningEfforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+export type ReasoningEffort = (typeof reasoningEfforts)[number];
 export type ModelConfig = Record<Operation, string | null> & {
   background: boolean;
   allow_paid: boolean;
@@ -535,6 +537,7 @@ export type Models = {
     connection?: {
       label: string;
       protocol: "responses" | "chat";
+      reasoning_effort?: ReasoningEffort | null;
       base_url: string;
       remember: boolean;
       format: "json_schema" | "json_object";

@@ -9,6 +9,9 @@ async function start(page, library, width = 390) {
   if (width < 970) await page.locator(".section-picker select").selectOption("models");
   else await page.locator(".settings nav button").nth(3).click();
   const builder = page.locator(".catalog-builder");
+  await expect(builder.locator(":scope > summary")).not.toBeVisible();
+  await expect(page.locator("input[name=daily_calls]")).not.toBeVisible();
+  await page.locator(".model-advanced > summary").press("Enter");
   await expect(page.locator("input[name=daily_calls]")).toBeVisible();
   const summary = builder.locator(":scope > summary");
   const add = builder.getByRole("button", { name: /添加模型|Add a model/ });
@@ -112,6 +115,7 @@ test("builds an editable catalog without touching server settings or retaining d
   noWrites();
   await page.locator(".section-picker select").selectOption("appearance");
   await page.locator(".section-picker select").selectOption("models");
+  await page.locator(".model-advanced > summary").press("Enter");
   await summary.press("Enter");
   await expect(builder).not.toContainText("example-updated");
   await expect(builder.locator("pre")).toHaveCount(0);

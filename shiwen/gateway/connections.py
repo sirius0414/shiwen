@@ -26,6 +26,8 @@ from .vault import Vault
 
 caller: ContextVar[str] = ContextVar("gateway_browser_session", default="")
 Protocol = Literal["responses", "chat"]
+ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+_EFFORT_KEY = "gateway.reasoning."
 _MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._/+-]{0,159}")
 _HOST = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 MAX_CONNECTIONS = 32
@@ -131,6 +133,9 @@ class ConnectionRoute(Route):
     auth: Literal["system"] = "system"
     label: Alias
     protocol: Protocol
+    reasoning_effort: ReasoningEffort | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     remember: bool
     slot: str = Field(pattern=r"^[a-f0-9]{32}$", repr=False)
 
@@ -138,6 +143,7 @@ class ConnectionRoute(Route):
     def _web_route(self):
         if (
             self.operations != ["generate", "verify"]
+            or (self.chat_completions and self.reasoning_effort == "max")
             or endpoint(self.base_url) != self.base_url
             or not self.label.strip()
             or not safe_for_model(self.label)
@@ -169,6 +175,7 @@ class ConnectionRoute(Route):
         return {
             "label": self.label,
             "protocol": self.protocol,
+            "reasoning_effort": self.reasoning_effort,
             "base_url": self.base_url,
             "remember": self.remember,
             "format": self.format,
@@ -178,13 +185,21 @@ class ConnectionRoute(Route):
 
 
 def load(db: sqlite3.Connection, identity: str | None = None) -> list[ConnectionRoute]:
-    query = "SELECT id,definition FROM gateway_connections"
+    query = """SELECT g.id, g.definition, c.value FROM gateway_connections g
+               LEFT JOIN local_config c ON c.key = ? || g.id"""
+    params = [_EFFORT_KEY]
     if identity is not None:
-        query += " WHERE id=?"
+        query += " WHERE g.id=?"
+        params.append(identity)
     routes = []
     try:
-        for key, body in db.execute(query, () if identity is None else (identity,)):
-            route = ConnectionRoute.model_validate(decode(body))
+        for key, body, setting in db.execute(query, params):
+            definition = decode(body)
+            if setting is not None:
+                preference = decode(setting)
+                if preference.get("version") == digest(definition):
+                    definition["reasoning_effort"] = preference.get("effort")
+            route = ConnectionRoute.model_validate(definition)
             if key != route.id:
                 raise GatewayError("invalid_config")
             routes.append(route)
@@ -199,15 +214,23 @@ def save(db: sqlite3.Connection, old: ConnectionRoute | None, new: ConnectionRou
         if found != [old]:
             raise GatewayError("stale")
         db.execute("DELETE FROM gateway_connections WHERE id=?", (old.id,))
+        db.execute("DELETE FROM local_config WHERE key=?", (_EFFORT_KEY + old.id,))
     if new:
         rows = load(db)
         if len(rows) >= MAX_CONNECTIONS:
             raise GatewayError("connection_limit")
         if any(item.label.casefold() == new.label.casefold() for item in rows):
             raise GatewayError("connection_name")
-        db.execute(
-            "INSERT INTO gateway_connections VALUES(?,?)", (new.id, encode(new.model_dump()).decode())
-        )
+        # Keep the closed route definition readable on rollback. Bind the optional
+        # preference to that definition so an older editor cannot transfer it to a new model.
+        definition = new.model_dump(exclude={"reasoning_effort"})
+        db.execute("INSERT INTO gateway_connections VALUES(?,?)", (new.id, encode(definition).decode()))
+        if new.reasoning_effort:
+            setting = {"version": digest(definition), "effort": new.reasoning_effort}
+            db.execute(
+                "INSERT INTO local_config VALUES(?,?)",
+                (_EFFORT_KEY + new.id, encode(setting).decode()),
+            )
 
 
 @dataclass(frozen=True, repr=False)

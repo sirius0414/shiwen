@@ -1,9 +1,9 @@
-import { CheckCircle2, PlugZap, Plus } from "lucide-react";
-import { useId, useRef, useState, type FormEvent } from "react";
+import { CheckCircle2, PenLine, PlugZap, Plus } from "lucide-react";
+import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, requestInference, useAction, type ApiError } from "./api";
 import { useWorkspace } from "./context";
-import { useLocale } from "./i18n";
-import type { Models } from "./models";
+import { useLocale, type Key } from "./i18n";
+import { reasoningEfforts, type Models, type ReasoningEffort } from "./models";
 import { Alert, Dialog } from "./ui";
 
 const path = "/models/connections";
@@ -11,11 +11,13 @@ type Route = Models["routes"][number];
 type Connection = NonNullable<Route["connection"]>;
 type Linked = Route & { connection: Connection };
 type Panel = { data: Models; reload: () => void };
-type Editor = Panel & { route?: Linked; close: () => void };
+type EditorTarget = { route?: Linked; focusEffort?: boolean };
+type Editor = Panel & EditorTarget & { close: () => void };
 type Receipt = {
   numbers: [number, number];
   answer: number;
   model: string;
+  model_match?: "exact" | "version" | "unprefixed" | "unreported";
   usage: {
     metered: number;
     input_tokens: number | null;
@@ -33,16 +35,27 @@ export function protocolName(connection: Connection) {
   return connection.protocol === "responses" ? "Responses API" : "Chat Completions";
 }
 
+const messages = new Map<string, Key>([
+  ["credential", "connectionAuthError"],
+  ["invalid_output", "connection_response"],
+  ["unsupported", "connectionUnsupported"],
+  ["incomplete", "connectionIncomplete"],
+  ["timeout", "connectionTimeout"],
+  ["offline", "connectionOffline"],
+  ["rate_limit", "connectionRate"],
+]);
+
 function Failure({ error, reload }: { error?: ApiError; reload: () => void }) {
   const { t } = useLocale();
+  const message = error && messages.get(error.code);
   return (
     <Alert error={error} retry={error?.code === "stale_config" ? reload : undefined}>
-      {error?.code === "credential" ? t("connectionAuthError") : undefined}
+      {message ? t(message) : undefined}
     </Alert>
   );
 }
 
-function ConnectionEditor({ data, route, reload, close }: Editor) {
+function ConnectionEditor({ data, route, focusEffort, reload, close }: Editor) {
   const { t } = useLocale();
   const { refresh } = useWorkspace();
   const old = route?.connection;
@@ -55,12 +68,15 @@ function ConnectionEditor({ data, route, reload, close }: Editor) {
   const [url, changeUrl] = useState(old?.base_url ?? "");
   const [remember, persist] = useState(old?.remember ?? false);
   const [model, chooseModel] = useState(route?.model ?? "");
+  const [effort, setEffort] = useState<ReasoningEffort | "">(old?.reasoning_effort ?? "");
   const [priced, price] = useState(!!route?.paid || !!config.daily_cost_micros);
   const [options, show] = useState<string[]>([]);
   const [entered, mark] = useState(false);
   const key = useRef<HTMLInputElement>(null);
   const modelId = useId();
   const storageHelp = useId();
+  const effortHelp = useId();
+  const initial = focusEffort ? "effort" : route && !route.ready ? "key" : "label";
   const load = useAction();
   const save = useAction();
   const busy = load.busy || save.busy;
@@ -98,6 +114,7 @@ function ConnectionEditor({ data, route, reload, close }: Editor) {
           ...payload(),
           label: String(form.get("label")).trim(),
           model: model.trim(),
+          reasoning_effort: effort || null,
           format,
           remember,
           activate: active,
@@ -124,33 +141,36 @@ function ConnectionEditor({ data, route, reload, close }: Editor) {
       <p className="subtext">{t("connectionIntro")}</p>
       <form className="stack connection-editor" onSubmit={submit} autoComplete="off" onChange={save.clear}>
         <fieldset className="stack" disabled={busy} aria-label={t("connectionsTitle")}>
-          <label>
-            {t("connectionName")}
-            <input
-              name="label"
-              required
-              maxLength={80}
-              defaultValue={old?.label ?? ""}
-              placeholder={t("connectionNameHint")}
-              data-initial
-            />
-          </label>
-          <label>
-            {t("connectionProtocol")}
-            <select
-              name="protocol"
-              value={protocol}
-              onChange={(event) => {
-                const value = event.target.value as Connection["protocol"];
-                clearKey();
-                chooseProtocol(value);
-                chooseFormat(value === "chat" ? "json_object" : "json_schema");
-              }}
-            >
-              <option value="responses">Responses API</option>
-              <option value="chat">Chat Completions</option>
-            </select>
-          </label>
+          <div className="two">
+            <label>
+              {t("connectionName")}
+              <input
+                name="label"
+                required
+                maxLength={80}
+                defaultValue={old?.label ?? ""}
+                placeholder={t("connectionNameHint")}
+                data-initial={initial === "label" ? "" : undefined}
+              />
+            </label>
+            <label>
+              {t("connectionProtocol")}
+              <select
+                name="protocol"
+                value={protocol}
+                onChange={(event) => {
+                  const value = event.target.value as Connection["protocol"];
+                  clearKey();
+                  chooseProtocol(value);
+                  if (value === "chat" && effort === "max") setEffort("");
+                  chooseFormat(value === "chat" ? "json_object" : "json_schema");
+                }}
+              >
+                <option value="responses">Responses API</option>
+                <option value="chat">Chat Completions</option>
+              </select>
+            </label>
+          </div>
           <div className="stack tight">
             <label>
               {t("connectionUrl")}
@@ -183,6 +203,7 @@ function ConnectionEditor({ data, route, reload, close }: Editor) {
                 spellCheck={false}
                 autoCapitalize="none"
                 required={!canReuse}
+                data-initial={initial === "key" ? "" : undefined}
                 aria-describedby={storageHelp}
                 placeholder={t(canReuse ? "connectionKeep" : "connectionKeyHint")}
                 onChange={(event) => {
@@ -245,6 +266,28 @@ function ConnectionEditor({ data, route, reload, close }: Editor) {
             )}
             <small>{t("connectionListHelp")}</small>
             <Failure error={load.error} reload={reset} />
+          </div>
+          <div className="stack tight">
+            <label>
+              {t("connectionEffort")}
+              <select
+                name="reasoning_effort"
+                data-initial={initial === "effort" ? "" : undefined}
+                aria-describedby={effortHelp}
+                value={effort}
+                onChange={(event) => setEffort(event.target.value as ReasoningEffort | "")}
+              >
+                <option value="">{t("effortDefault")}</option>
+                {reasoningEfforts
+                  .filter((level) => protocol === "responses" || level !== "max")
+                  .map((level) => (
+                    <option value={level} key={level}>
+                      {t(`effort_${level}`)}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            <small id={effortHelp}>{t("effortHelp")}</small>
           </div>
           <details className="connection-pricing" open={!!config.daily_cost_micros}>
             <summary>{t("connectionMore")}</summary>
@@ -358,11 +401,17 @@ function ConnectionEditor({ data, route, reload, close }: Editor) {
   );
 }
 
-function Probe({ data, route, reload }: Panel & { route: Linked }) {
+function ConnectionActions({
+  data,
+  route,
+  reload,
+  children,
+}: Panel & { route: Linked; children: ReactNode }) {
   const { t, locale } = useLocale();
   const [result, show] = useState<Receipt>();
   const { run, busy, error } = useAction();
   const hint = useId();
+  const canTest = route.ready && route.id === data.config.generate && data.config.daily_calls > 0;
   function test() {
     show(undefined);
     void run(async () => {
@@ -378,12 +427,15 @@ function Probe({ data, route, reload }: Panel & { route: Linked }) {
   }
   return (
     <div className="stack tight">
-      <small id={hint}>{t("connectionProbe")}</small>
+      {canTest && <small id={hint}>{t("connectionProbe")}</small>}
       <div className="buttons">
-        <button type="button" className="secondary" aria-describedby={hint} disabled={busy} onClick={test}>
-          <PlugZap size={17} aria-hidden="true" />
-          {t(busy ? "connectionTesting" : "connectionTest")}
-        </button>
+        {canTest && (
+          <button type="button" className="primary" aria-describedby={hint} disabled={busy} onClick={test}>
+            <PlugZap size={17} aria-hidden="true" />
+            {t(busy ? "connectionTesting" : "connectionTest")}
+          </button>
+        )}
+        {children}
       </div>
       <Failure error={error} reload={reload} />
       {result && (
@@ -397,6 +449,8 @@ function Probe({ data, route, reload }: Panel & { route: Linked }) {
               {result.numbers.join(" + ")} = {result.answer} ·{" "}
               {t("connectionReceipt", { ms: result.usage.elapsed_ms })}
             </span>
+            {result.model_match === "unprefixed" && <small>{t("connectionPrefix")}</small>}
+            {result.model_match === "unreported" && <small>{t("connectionUnreported")}</small>}
             <small>
               {result.usage.metered
                 ? t("trialUsage", {
@@ -423,7 +477,7 @@ function Probe({ data, route, reload }: Panel & { route: Linked }) {
 export function ApiConnections({ data, reload }: Panel) {
   const { t } = useLocale();
   const { refresh } = useWorkspace();
-  const [edit, editing] = useState<Linked | "add">();
+  const [edit, editing] = useState<EditorTarget>();
   const [remove, removing] = useState<Linked>();
   const { busy, error, run, clear } = useAction();
   const connected = data.routes.filter((route): route is Linked => !!route.connection);
@@ -441,7 +495,12 @@ export function ApiConnections({ data, reload }: Panel) {
     <section className="stack connections">
       <div className="between wrap">
         <h3>{t("connectionsTitle")}</h3>
-        <button type="button" className="primary" onClick={() => editing("add")}>
+        <button
+          type="button"
+          className={connected.length ? "text" : "primary"}
+          aria-haspopup="dialog"
+          onClick={() => editing({})}
+        >
           <Plus size={17} aria-hidden="true" />
           {t("connectionAdd")}
         </button>
@@ -458,22 +517,43 @@ export function ApiConnections({ data, reload }: Panel) {
                 {t(!route.ready ? "connectionMissing" : active ? "connectionActive" : "routeReady")}
               </span>
             </div>
-            <code>
-              {route.model} · {protocolName(link)}
-            </code>
+            <div className="between wrap">
+              <code>{route.model}</code>
+              <button
+                type="button"
+                className="text connection-effort"
+                aria-haspopup="dialog"
+                onClick={() => editing({ route, focusEffort: true })}
+              >
+                <span>
+                  {t("connectionEffort")} ·{" "}
+                  {link.reasoning_effort ? t(`effort_${link.reasoning_effort}`) : t("effortDefault")}
+                </span>
+                <PenLine size={15} aria-hidden="true" />
+              </button>
+            </div>
             <small>
-              {link.base_url} · {t(link.remember ? "connectionSaved" : "connectionTemporary")}
+              {protocolName(link)} · {link.base_url} ·{" "}
+              {t(link.remember ? "connectionSaved" : "connectionTemporary")}
             </small>
-            {active && route.ready && (
-              <Probe key={link.version + data.revision} data={data} route={route} reload={reload} />
-            )}
-            <div className="buttons">
-              <button type="button" className="text" onClick={() => editing(route)}>
-                {t("edit")}
+            <ConnectionActions
+              key={link.version + data.revision + route.ready}
+              data={data}
+              route={route}
+              reload={reload}
+            >
+              <button
+                type="button"
+                className={route.ready ? "text" : "primary"}
+                aria-haspopup="dialog"
+                onClick={() => editing({ route })}
+              >
+                {t(route.ready ? "edit" : "connectionReenter")}
               </button>
               <button
                 type="button"
                 className="text red"
+                aria-haspopup="dialog"
                 onClick={() => {
                   clear();
                   removing(route);
@@ -481,18 +561,11 @@ export function ApiConnections({ data, reload }: Panel) {
               >
                 {t("connectionRemove")}
               </button>
-            </div>
+            </ConnectionActions>
           </section>
         );
       })}
-      {edit && (
-        <ConnectionEditor
-          route={edit === "add" ? undefined : edit}
-          data={data}
-          reload={reload}
-          close={() => editing(undefined)}
-        />
-      )}
+      {edit && <ConnectionEditor {...edit} data={data} reload={reload} close={() => editing(undefined)} />}
       {remove && (
         <Dialog title={t("connectionRemove")} close={() => !busy && removing(undefined)}>
           <p>{t("connectionRemoveHint", { name: remove.connection.label })}</p>
