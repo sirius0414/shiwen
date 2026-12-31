@@ -11,7 +11,7 @@ from ..gateway import GatewayError
 from ..knowledge.policy import dependent_clause, unanswered
 from ..knowledge.quantities import negated, quantities
 from ..knowledge.text import classify
-from ..privacy import safe_for_model
+from ..privacy import contains_mask, safe_for_model
 from .contract import Draft, Reading
 from .packets import Request
 
@@ -27,10 +27,10 @@ def _ids(values: list[str], allowed: set[str], *, empty=False) -> set[str]:
     return ids
 
 
-def _prose(text: str, limit: int, *, empty=False) -> None:
+def _prose(req: Request, text: str, limit: int, *, empty=False) -> None:
     if empty and text == "":
         return
-    _check(len(text) <= limit and text.strip() and safe_for_model(text), "invalid_output")
+    _check(len(text) <= limit and text.strip() and (req.stored or safe_for_model(text)))
 
 
 _ROUTES = {
@@ -60,10 +60,13 @@ def _read(req: Request, obj: Reading) -> dict:
         _check((cited & core) <= set().union(*(units[u] for u in own)))
         saved["route"] = _ROUTES[item.route]
         saved["need"] = item.why if item.route == "missing_context" else ""
-        _prose(item.focus, 240, empty=item.route == "transient")
-        _prose(item.why, 240 if saved["need"] else 360)
+        _prose(req, item.focus, 240, empty=item.route == "transient")
+        _prose(req, item.why, 240 if saved["need"] else 360)
         # The model can suggest direct reuse. Only the original pair supplies the references.
         saved["copy"] = []
+        if all(req.refs[ref].line.context_only for ref in cited & core):
+            saved.update(route="record", need="")
+            continue
         if (
             item.verbatim
             and item.route == "reusable"
@@ -78,7 +81,7 @@ def _read(req: Request, obj: Reading) -> dict:
         target = _ids(change.target, refs, empty=True)
         # A reply may narrow its own advice, but cannot erase its only source.
         _check(origin != target or change.kind == "limit")
-        _prose(change.effect, 360)
+        _prose(req, change.effect, 360)
     return output
 
 
@@ -219,24 +222,29 @@ def _write(req: Request, obj: Draft) -> dict:
             _check(obj.status != "draft", "unsupported_claim")
         if check.result == "applied":
             applied.append(event)
-    _prose(obj.reason, 480)
+    _prose(req, obj.reason, 480)
     _check(len(obj.need) <= 8 and (obj.status != "missing_context" or obj.need))
     for gap in obj.need:
-        _prose(gap, 320)
+        _prose(req, gap, 320)
     _check(not obj.practice or (src["practice_allowed"] and obj.status == "draft"))
     if obj.status != "draft":
         _check(not (obj.claims or obj.title or obj.question))
         return obj.model_dump() | {"status": _ROUTES.get(obj.status, obj.status)}
     _check(not obj.need and not src["gaps"] and 1 <= len(obj.claims) <= 12)
-    _prose(obj.title, 128)
-    _prose(obj.question, 400)
+    _prose(req, obj.title, 128)
+    _prose(req, obj.question, 400)
+    _check(not contains_mask(obj.title) and not contains_mask(obj.question), "unsupported_claim")
     _check(standalone(obj.title) and standalone(obj.question), "unsupported_claim")
     _check(not _DEPENDENT.search(obj.question.strip()), "unsupported_claim")
+    partial = any(part.line.omitted for part in req.refs.values())
+    if partial:
+        _check(not any(claim.kind == "step" for claim in obj.claims), "unsupported_claim")
     output = obj.model_dump()
     has_answer = False
     used = set()
     for item, claim in zip(output["claims"], obj.claims, strict=True):
-        _prose(claim.text, 850)
+        _prose(req, claim.text, 850)
+        _check(not contains_mask(claim.text), "unsupported_claim")
         if claim.kind == "answer":
             _check(
                 not _ACK.fullmatch(claim.text.strip()) and not unanswered(claim.text),
@@ -249,7 +257,7 @@ def _write(req: Request, obj: Draft) -> dict:
         for saved, e in zip(item["evidence"], claim.evidence, strict=True):
             _check(e.ref in refs and e.ref not in cited)
             part = req.refs[e.ref]
-            _prose(e.quote, 640)
+            _prose(req, e.quote, 640)
             pos = part.text.find(e.quote)
             _check(pos >= 0 and part.text.find(e.quote, pos + 1) == -1, "unsupported_claim")
             roles.add(part.line.role)
@@ -258,9 +266,8 @@ def _write(req: Request, obj: Draft) -> dict:
             sentences.append(_sentence(part.line.text, start, start + len(e.quote)))
             cited.add(e.ref)
             saved.pop("quote")
-            saved.update(
-                start=part.start + pos, end=part.start + pos + len(e.quote), role=part.line.role
-            )
+            origin = part.line.offset + start
+            saved.update(start=origin, end=origin + len(e.quote), role=part.line.role)
         _check(
             roles
             == {"assistant": {"assistant"}, "personal": {"user"}, "both": {"user", "assistant"}}[
@@ -270,6 +277,11 @@ def _write(req: Request, obj: Draft) -> dict:
         )
         _meaning(claim.text, quotes, sentences)
         if claim.kind == "answer" and direct & cited:
+            if partial:
+                _check(
+                    any(req.refs[r].line.role == "assistant" for r in direct & cited),
+                    "unsupported_claim",
+                )
             has_answer = True
         used.update(cited)
     _check(has_answer and all(set(e["source"]) & used for e in applied), "unsupported_claim")

@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..gateway import GatewayError, RequestTooLarge
+from ..knowledge.policy import CONDITION, CORRECTION, EXCEPTION
+from ..knowledge.quantities import negated
 from .packets import Book, Part, Request
 from .validation import can_quote, project_lookup
 
@@ -63,7 +65,7 @@ def _supplement(
     nearest = sorted(book.by_turn, key=lambda t: (min(abs(t - x) for x in own), t))
     unseen = []
     for t in nearest:
-        if min(abs(t - x) for x in own) > 2:
+        if book.sections[t] != book.sections[min(own)] or min(abs(t - x) for x in own) > 2:
             continue
         for piece in book.by_turn[t]:
             original = seen.get(piece.ref)
@@ -96,8 +98,8 @@ def _reconcile(book: Book, decisions: list[dict], events: list[dict]):
             item["focus"],
             tuple(sorted({p.line.turn for u in item["units"] for p in book.index[u].parts})),
         )
-        if item["route"] == "candidate" and len(decisions) == 1 and len(book.parts) == 2:
-            left, right = book.parts.values()
+        if item["route"] == "candidate" and len(key[1]) == 1 and len(book.by_turn[key[1][0]]) == 2:
+            left, right = book.by_turn[key[1][0]]
             if (
                 left.whole
                 and right.whole
@@ -142,14 +144,38 @@ def _excerpt(book: Book, item: dict, events: list[dict], counts: Counter) -> dic
     return {"via": "copy", "status": "draft", "refs": item["copy"], "practice": False}
 
 
+def _qualification(part: Part) -> bool:
+    # Look beyond a packet boundary so a split qualifier protects both
+    # halves. Never send this inspection window as an artificial excerpt.
+    passage = part.line.text[max(0, part.start - 96) : part.end + 96]
+    return negated(passage) or any(
+        marker.search(passage) for marker in (_BOUNDARY, CONDITION, CORRECTION, EXCEPTION)
+    )
+
+
 def _draft(book: Book, item: dict, events: list[dict], number: int) -> Request:
-    turns = {p.line.turn for u in item["units"] for p in book.index[u].parts}
+    turns = {p.line.turn for u in item["units"] for p in book.index[u].parts if not p.line.context_only}
+    if not turns:
+        raise GatewayError("insufficient_evidence")
     direct = [p for p in book.parts.values() if p.line.turn in turns]
     cited = set(item["refs"])
+    # Resolve dependent questions against their original, contiguous chain.
+    # If that evidence cannot fit, the candidate stays unresolved.
+    for turn in sorted(turns):
+        while book.by_turn[turn][0].line.follows:
+            if book.sections.get(turn - 1) != book.sections[turn]:
+                raise GatewayError("insufficient_evidence")
+            turn -= 1
+            cited.update(p.ref for p in book.by_turn[turn])
     # An explicit target may live on another page. Treat unknown targets as potentially
     # relevant to every candidate. Never drop contrary evidence to fit a request.
     must = []
     for i, e in enumerate(events, 1):
+        section = book.parts[e["source"][0]].line.section
+        if section != direct[0].line.section:
+            if section > direct[0].line.section and not e["target"]:
+                raise GatewayError("insufficient_evidence")
+            continue
         must.append({"id": f"e{i}", "kind": e["kind"], "source": e["source"], "target": e["target"]})
         cited.update(e["source"])
         cited.update(e["target"])
@@ -160,7 +186,9 @@ def _draft(book: Book, item: dict, events: list[dict], number: int) -> Request:
         # All pages have been read. Retain source questions, the cited fragments,
         # continued conditions and every event, or leave the candidate unresolved.
         essential = [
-            p for p in direct if p.ref in cited or p.line.role == "user" or _BOUNDARY.search(p.text)
+            p
+            for p in direct
+            if p.ref in cited or p.line.role == "user" or p.line.omitted or _qualification(p)
         ]
         if len(essential) == len(direct):
             raise
@@ -244,9 +272,11 @@ def _advance(book: Book, results: dict[str, dict]) -> Request | Report:
             continue
         try:
             req = _draft(book, item, unique, pos)
-        except RequestTooLarge:
-            issues.append("too_large")
-            out.append(_decision(item, status="need", issue="too_large"))
+        except GatewayError as error:
+            if error.code not in ("insufficient_evidence", "too_large"):
+                raise
+            issues.append(error.code)
+            out.append(_decision(item, status="need", issue=error.code))
             continue
         result = results.get(req.key)
         if result is None:

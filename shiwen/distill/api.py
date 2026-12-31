@@ -19,6 +19,7 @@ from .validation import validate
 
 router = APIRouter(prefix="/distillation")
 Key = Annotated[str, Field(pattern="^[a-f0-9]{32}$")]
+Material = Literal["filtered", "stored"]
 
 
 class Selection(Input):
@@ -27,6 +28,8 @@ class Selection(Input):
     scopes: list[Key] = Field(min_length=1, max_length=64)
     count: int = Field(default=40, ge=1, le=sampling.MAX_GROUPS)
     include_restored: bool = False
+    mode: Literal["sample", "all"] = "sample"
+    material: Material = "filtered"
 
 
 class Batch(Input):
@@ -49,7 +52,9 @@ class Resume(Batch):
     preview_id: PreviewID
     max_calls: int = Field(ge=1, le=100000)
     max_cost_micros: int = Field(ge=0, le=100_000_000_000)
-    approvals: list[PreviewID] = Field(default_factory=list, max_length=3072)
+    approvals: list[PreviewID] = Field(default_factory=list, max_length=session.MAX_APPROVALS)
+    material: Material = "filtered"
+    restored_turns: int = Field(default=0, ge=0, le=sampling.MAX_GROUPS * 512)
 
 
 class Next(Batch):
@@ -82,7 +87,10 @@ def _view(request, db, batch):
         "preview",
         batch["cursor"],
         data["blocked_group"],
-        [(g["id"], g["state"]) for g in data["groups"]],
+        data["mode"],
+        data["material"],
+        data["window"],
+        [(g["id"], g["state"], g["protected"]) for g in data["groups"]],
     )
     return data
 
@@ -122,6 +130,8 @@ def preview(request: Request, data: Selection):
             limit=data.count,
             seed=uid(),
             include_restored=data.include_restored,
+            mode=data.mode,
+            stored=data.material == "stored",
         )
     with auth.session(request, write=True) as db:
         batch = session.save(
@@ -171,18 +181,24 @@ def start(request: Request, data: Resume):
         if batch["flight"] or batch["state"] == "complete":
             raise Problem("trial_busy", 409)
         view = _view(request, db, batch)
-        if not hmac.compare_digest(view["preview_id"], data.preview_id):
+        if data.material != view["material"] or not hmac.compare_digest(
+            view["preview_id"], data.preview_id
+        ):
             raise Problem("stale_preview", 409)
         expected = []
+        restored_turns = 0
         queued = 0
         for item in session.groups(db, batch):
-            if item["state"] != "queued":
+            if item["state"] != "queued" or item["position"] > view["window"]["last"]:
                 continue
             queued += 1
-            branch = session.check_branch(db, batch, item)
-            for i in branch.restored:
-                expected.append(_seal(request, batch, "turn", item["stamp"], i))
-        if sorted(data.approvals) != sorted(expected):
+            branch, _ = session.book_for(db, batch, item, route)
+            if data.material == "stored":
+                restored_turns += len(branch.restored)
+            else:
+                for i in branch.restored:
+                    expected.append(_seal(request, batch, "turn", item["stamp"], i))
+        if data.restored_turns != restored_turns or sorted(data.approvals) != sorted(expected):
             raise Problem("restored_protected", 403)
         if not queued:
             raise Problem("stale_version", 409)
@@ -195,6 +211,7 @@ def start(request: Request, data: Resume):
             batch["id"],
             state="active",
             owner=_owner(request, run),
+            skipped=session.approve_window(batch, view["window"]),
             cursor=batch["cursor"] + 1,
             max_calls=data.max_calls,
             max_cost=data.max_cost_micros,

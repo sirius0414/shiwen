@@ -9,7 +9,7 @@ from itertools import groupby
 from ..db import digest
 from ..gateway import GatewayError, RequestTooLarge, Route, protocol
 from ..gateway.config import encode
-from ..privacy import safe_for_model
+from ..privacy import contains_mask, safe_for_model
 from .contract import CHECK_CHANGES, DRAFT, DRAFT_PLAIN_SCHEMA, DRAFT_SCHEMA, READ, READ_SCHEMA
 
 MAX_PAGES = 96
@@ -28,6 +28,11 @@ class Line:
     turn: int
     role: str
     text: str
+    offset: int = 0
+    omitted: bool = False
+    section: int = 0
+    follows: bool = False
+    context_only: bool = False
 
 
 @dataclass(frozen=True, repr=False)
@@ -47,6 +52,12 @@ class Part:
 
     def wire(self) -> dict:
         obj = {"ref": self.ref, "role": self.line.role, "turn": self.line.turn, "text": self.text}
+        if self.line.omitted:
+            obj["omitted"] = True
+        if self.line.follows:
+            obj["follows"] = True
+        if self.line.context_only:
+            obj["context_only"] = True
         if not self.whole:
             obj.update(before=self.start > 0, after=self.end < len(self.line.text))
         return obj
@@ -59,14 +70,20 @@ class Request:
     upper: int
     reserve: int
     refs: dict[str, Part] = field(compare=False)
+    stored: bool = False
 
     @property
     def key(self) -> str:
-        return digest(self.stage, self.payload)
+        return digest(self.stage, self.payload, self.stored)
 
     def arguments(self) -> dict:
         instructions, schema = _format(self.stage, self.payload)
-        return {"instructions": instructions, "schema": schema, "payload": self.payload}
+        return {
+            "instructions": instructions,
+            "schema": schema,
+            "payload": self.payload,
+            "stored_exchange": self.stored,
+        }
 
 
 def _format(stage: str, payload: dict) -> tuple[str, dict]:
@@ -139,9 +156,12 @@ def _copyable(unit: Unit) -> bool:
     parts = unit.parts
     return (
         len(parts) == 2
-        and all(p.whole for p in parts)
+        and all(
+            p.whole and not p.line.omitted and not p.line.section and not p.line.follows for p in parts
+        )
         and parts[0].line.role == "user"
         and parts[1].line.role == "assistant"
+        and not any(p.line.context_only or contains_mask(p.text) for p in parts)
         and len(parts[0].text) <= 128
         and len(parts[1].text) <= 720
     )
@@ -150,12 +170,15 @@ def _copyable(unit: Unit) -> bool:
 class Book:
     """One branch at one immutable snapshot. Byte bounds also work without a tokenizer download."""
 
-    def __init__(self, lines: tuple[Line, ...], route: Route, language: str):
+    def __init__(self, lines: tuple[Line, ...], route: Route, language: str, *, stored: bool = False):
         self.route = route
         self.language = language
+        self.stored = stored
         self.cap = min(INPUT_LIMIT, DEFAULT_WINDOW - route.max_output_tokens - _MARGIN)
         self.parts: dict[str, Part] = {}
-        if not lines or any(not safe_for_model(line.text) for line in lines):
+        if not lines or any(not line.text.strip() for line in lines):
+            raise GatewayError("insufficient_evidence")
+        if not stored and any(not safe_for_model(line.text) for line in lines):
             raise GatewayError("unsafe_input")
         if sum(len(line.text) for line in lines) > 800_000:
             raise RequestTooLarge()
@@ -176,11 +199,14 @@ class Book:
             turn: tuple(group)
             for turn, group in groupby(self.parts.values(), key=lambda p: p.line.turn)
         }
+        self.sections = {turn: parts[0].line.section for turn, parts in self.by_turn.items()}
         self.pages = self._pages()
 
     def _request(self, stage: str, payload: dict, parts: list[Part]) -> Request:
         instructions, schema = _format(stage, payload)
-        query = protocol.generation(self.route, instructions, payload, schema)
+        query = protocol.generation(
+            self.route, instructions, payload, schema, stored_exchange=self.stored
+        )
         # Conservative UTF-8 upper bound for byte-level tokenizers, including wire formatting.
         upper = len(query.data) + _ENVELOPE
         if upper > self.cap:
@@ -191,6 +217,7 @@ class Book:
             upper,
             self.route.cost(upper, self.route.max_output_tokens),
             {part.ref: part for part in parts},
+            self.stored,
         )
 
     def _pages(self) -> tuple[Request, ...]:
@@ -200,10 +227,20 @@ class Book:
             if group:
                 items = [*group, unit]
                 try:
-                    if len(items) > MAX_UNITS or _size([u.wire() for u in items]) > 8000:
+                    if (
+                        group[-1].parts[-1].line.section != unit.parts[0].line.section
+                        or len(items) > MAX_UNITS
+                        or _size([u.wire() for u in items]) > 8000
+                    ):
                         raise RequestTooLarge()
                     self.reading(items, "p999", [MAX_PAGES, MAX_PAGES], [])
-                except RequestTooLarge:
+                except GatewayError as exc:
+                    independent = (
+                        group[-1].parts[-1].line.turn != unit.parts[0].line.turn
+                        and not unit.parts[0].line.follows
+                    )
+                    if exc.code != "too_large" and not (exc.code == "unsafe_input" and independent):
+                        raise
                     groups.append(group)
                     group = []
             group.append(unit)
@@ -220,6 +257,14 @@ class Book:
             if right:
                 nearby.append(self.edge(right, tail=False))
             parent = self.by_turn[group[0].parts[0].line.turn][0]
+            if parent.line.follows:
+                previous = self.by_turn.get(parent.line.turn - 1, ())
+                if previous:
+                    nearby = [
+                        self.edge(previous[0], tail=False),
+                        self.edge(previous[-1], tail=True),
+                        *nearby,
+                    ]
             if parent not in group[0].parts and parent.line.role == "user" and parent.whole:
                 nearby = [parent, *(p for p in nearby if p.ref != parent.ref)]
             pages.append(self.reading(group, f"p{i + 1}", [i + 1, len(groups)], nearby))
@@ -265,9 +310,14 @@ class Book:
         if gap:
             payload["gap"] = gap
         parts = [p for u in units for p in u.parts]
+        section = parts[0].line.section
+        if any(p.line.section != section for p in parts):
+            raise GatewayError("insufficient_evidence")
+        if section:
+            payload["partial_branch"] = True
         req = self._request(stage, payload, parts)
         for part in nearby:
-            if part.ref in req.refs or not part.text.strip():
+            if part.line.section != section or part.ref in req.refs or not part.text.strip():
                 continue
             refs = [*payload["background"], part.wire()]
             if _size(refs) > 2000:
@@ -296,6 +346,8 @@ class Book:
     def synthesis(
         self, key: str, hint: str, direct: list[Part], context: list[Part], events: list[dict]
     ) -> Request:
+        if any(p.line.section != direct[0].line.section for p in (*direct, *context)):
+            raise GatewayError("insufficient_evidence")
         payload = {
             "candidate": key,
             "language": self.language,
@@ -306,4 +358,8 @@ class Book:
             "gaps": [],
             "practice_allowed": False,
         }
+        if any(p.line.omitted for p in (*direct, *context)):
+            payload["explanation_only"] = True
+        if direct[0].line.section:
+            payload["partial_branch"] = True
         return self._request("draft", payload, [*direct, *context])

@@ -94,20 +94,45 @@ export function TrialDetail({
       <Result resource={page}>
         {(detail) => (
           <>
+            {detail.decisions.some((reason) => reason !== "intact") && (
+              <details className="trial-fold">
+                <summary>
+                  {t(batch.material === "stored" ? "trialStoredIncluded" : "trialIncluded", {
+                    included: group.intact + group.excerpts,
+                    turns: group.turns,
+                    excerpt: group.excerpts,
+                    background: group.context_only,
+                  })}
+                </summary>
+                {detail.decisions.map(
+                  (reason, i) =>
+                    reason !== "intact" && (
+                      <small key={i}>
+                        {t("trialTurn", { turn: i + 1 })} ·{" "}
+                        {reason === "excerpt" ? t("trialExcerpt") : label(reason)}
+                      </small>
+                    ),
+                )}
+              </details>
+            )}
             <details className="trial-fold" open={!detail.report}>
-              <summary>{t("trialRaw")}</summary>
+              <summary>{t(batch.material === "stored" ? "trialAsSaved" : "trialRaw")}</summary>
               {detail.parts.map((p, i) => {
                 const last = detail.parts[i + 1]?.turn !== p.turn;
                 const grant = detail.approvals[p.turn];
                 return (
                   <div key={p.ref} className="trial-entry stack tight">
                     <small>
-                      {t(p.role === "user" ? "trialAsk" : "trialReply")} · <bdi>{p.ref}</bdi>
+                      {t("trialTurn", { turn: p.turn })} · {t(p.role === "user" ? "trialAsk" : "trialReply")}{" "}
+                      · <bdi>{p.ref}</bdi>
+                      {p.omitted && <> · {t("trialExcerpt")}</>}
+                      {p.follows && <> · {t("trialFollows")}</>}
+                      {p.context_only && <> · {t("context_only")}</>}
                     </small>
                     <p className="trial-line" dir="auto">
                       {p.text}
                     </p>
-                    {last && grant && group.state === "queued" && (
+                    {last && grant && group.state === "queued" && group.window === batch.window.index && (
                       <label className="check">
                         <input
                           type="checkbox"

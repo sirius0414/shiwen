@@ -185,8 +185,8 @@ export const settings = {
   firstAt: ["从哪天开始收录", "Capture from"],
   allowLookup: ["允许此项目在回答前查库", "Allow pre-answer lookup in this project"],
   allowModel: [
-    "允许将必要的脱敏片段交给所选模型",
-    "Allow necessary redacted excerpts to reach the selected models",
+    "允许所选模型处理此来源的已存片段",
+    "Allow selected models to process saved passages from this source",
   ],
   lookupShort: ["答前查库", "Pre-answer lookup"],
   lookupHelp: [

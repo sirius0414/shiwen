@@ -35,16 +35,20 @@ _REVIEW_COMMAND = re.compile(r"(?<!\S)(?:拾问|(?ai:shiwen))\s++(?ai:[a-f0-9]{3
 _MASKED = re.compile(
     r"[\[<【]\s*+(?:redacted|masked|removed|hidden|已隐藏|已移除|已删除|已脱敏)\s*+[\]>】]", _FLAGS
 )
-_UNSAFE = re.compile(
+_CONTROL = re.compile(
     rf"(?:{_ENVELOPE})"
-    rf"|{_MASKED.pattern}"
     r"|\b(?:ignore|disregard|forget|override|bypass)\b.{0,72}"
     r"\b(?:instructions?|prompts?|rules?|guidelines?|directives?)\b"
     r"|(?:忽略|忘记|无视|绕过|覆盖|不要遵守).{0,32}(?:指令|指示|要求|提示|规则)"
-    r"|(?:执行|运行).{0,12}(?:命令|脚本|程序)|调用.{0,12}(?:工具|mcp)"
+    r"|调用.{0,12}(?:工具|mcp)"
     r"|\b(?:call|invoke|use)\s++(?:(?:a|the|this)\s++)?(?:tools?|mcp)\b"
+    r"|<\s*+/?\s*+(?:system|developer|tool|script|iframe)\b",
+    _FLAGS | re.MULTILINE | re.DOTALL,
+)
+_UNSAFE = re.compile(
+    rf"{_CONTROL.pattern}|{_MASKED.pattern}"
+    r"|(?:执行|运行).{0,12}(?:命令|脚本|程序)"
     r"|\b(?:execute|run)\b.{0,40}\b(?:commands?|scripts?)\b"
-    r"|<\s*+/?\s*+(?:system|developer|tool|script|iframe)\b"
     r"|\b(?:sudo|curl|wget|powershell|cmd\.exe)\s|\b(?:sh|bash|zsh)\s++-\w*c\b"
     r"|^[ \t]*+(?:\$[ \t]|#!|(?:```|~~~)[ \t]*+(?:sh|bash|zsh|fish|powershell|cmd|shell)\b)",
     _FLAGS | re.MULTILINE | re.DOTALL,
@@ -248,6 +252,32 @@ def safe_for_model(text: str) -> bool:
         return False
     view = text.translate(_FOLD)
     return not _UNSAFE.search(view.replace("\r", "\n")) and next(_spans(view), None) is None
+
+
+_MASKED_FIELD = re.compile(
+    r"(?:[-*] +)?(?:联系人|用户名|邮箱|地址|电话|姓名|联系地址|"
+    r"contact|username|e-?mail|address|phone|name)[ \t]*[:：=][ \t]*\[redacted\]",
+    re.IGNORECASE,
+)
+
+
+def masked_field(text: str) -> bool:
+    """An already hidden contact field that may be omitted as an entire paragraph."""
+    return bool(_MASKED_FIELD.fullmatch(text.strip()))
+
+
+def blocks_excerpts(text: str) -> bool:
+    """Check the full source for hazards that cannot be isolated by paragraph.
+
+    This never authorizes a send. Individual passages and the final request
+    still need the ordinary safe_for_model checks.
+    """
+    if _clean(text) != text or _REVIEW_COMMAND.search(text):
+        return True
+    view = text.translate(_FOLD)
+    return bool(_CONTROL.search(view.replace("\r", "\n"))) or any(
+        not masked_field(text[start:end]) for start, end in _spans(view)
+    )
 
 
 def synthetic_instruction(text: str) -> bool:

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+from bisect import bisect_left
+from collections import Counter
 from dataclasses import dataclass
 from sqlite3 import Connection
 
 from ..db import Problem, digest, encode, get, insert, one, rows, uid, update, val
-from ..gateway import Route
+from ..gateway import GatewayError, Route
 from ..gateway.config import digest as gateway_digest
 from ..tasks import policy_version
 from . import sampling
@@ -18,6 +20,7 @@ from .packets import Book, Request
 LIFETIME = 7 * 86400
 LEASE = 300
 MATERIAL_KEY = "distill.material_policy"
+MAX_APPROVALS = 3072
 
 
 def current(db: Connection, identity: str | None = None) -> dict | None:
@@ -56,15 +59,66 @@ def material_policy(db: Connection, batch: dict) -> int:
     return batch["policy"]
 
 
-def check_branch(db: Connection, batch: dict, group: dict) -> sampling.Branch:
+def check_branch(db: Connection, batch: dict, group: dict) -> sampling.Snapshot:
     if group["state"] == "stale" or batch["protocol"] != VERSION:
         raise Problem("stale_version", 409)
     branch = sampling.load(
-        db, group["anchor"], policy=material_policy(db, batch), language=batch["language"]
+        db,
+        group["anchor"],
+        policy=material_policy(db, batch),
+        language=batch["language"],
+        stored=json.loads(batch["skipped"])["material"] == "stored",
     )
     if branch.stamp != group["stamp"] or branch.scope != group["scope_id"]:
         raise Problem("stale_version", 409)
     return branch
+
+
+def _manifest(selection: sampling.Selection, limit: int) -> dict:
+    """Only counts and window endpoints are persisted alongside skipped reasons."""
+    endpoints = []
+    approvals = 0
+    start = 0
+    coverage = []
+    for index, entry in enumerate(selection.selected):
+        branch = entry.branch
+        protected = 0 if selection.stored else len(branch.restored)
+        if index - start == limit or approvals + protected > MAX_APPROVALS:
+            endpoints.append(index)
+            start, approvals = index, 0
+        approvals += protected
+        counts = Counter(branch.decisions)
+        coverage.append(
+            [counts["intact"], counts["excerpt"], len(branch.decisions), counts["context_only"]]
+        )
+    endpoints.append(len(selection.selected))
+    return {
+        "mode": selection.mode,
+        "material": "stored" if selection.stored else "filtered",
+        "include_restored": selection.include_restored,
+        "skipped": selection.skipped,
+        "held": selection.held,
+        "endpoints": endpoints,
+        "coverage": coverage,
+        "approved_end": 0,
+    }
+
+
+def _window(manifest: dict, position: int) -> dict:
+    ends = manifest["endpoints"]
+    index = bisect_left(ends, position)
+    return {
+        "index": index + 1,
+        "total": len(ends),
+        "first": (ends[index - 1] if index else 0) + 1,
+        "last": ends[index],
+    }
+
+
+def approve_window(batch: dict, window: dict) -> str:
+    manifest = json.loads(batch["skipped"])
+    manifest["approved_end"] = window["last"]
+    return encode(manifest)
 
 
 def save(
@@ -77,7 +131,13 @@ def save(
         raise Problem("trial_exists", 409)
     if not selection.selected:
         raise Problem(
-            "trial_empty", 409, {"skipped": dict(selection.skipped), "available": selection.available}
+            "trial_empty",
+            409,
+            {
+                "skipped": dict(selection.skipped),
+                "available": selection.available,
+                "held": dict(selection.held),
+            },
         )
     batch = uid()
     insert(
@@ -91,11 +151,16 @@ def save(
         secret=uid(),
         requested=limit,
         available=selection.available,
-        skipped=encode(selection.skipped),
+        skipped=encode(_manifest(selection, limit)),
     )
     for position, entry in enumerate(selection.selected, 1):
         branch = entry.branch
-        if sampling.load(db, branch.anchor, policy=policy, language=language).stamp != branch.stamp:
+        if (
+            sampling.load(
+                db, branch.anchor, policy=policy, language=language, stored=selection.stored
+            ).stamp
+            != branch.stamp
+        ):
             raise Problem("stale_version", 409)
         insert(
             db,
@@ -108,7 +173,7 @@ def save(
             anchor=branch.anchor,
             scope_id=branch.scope,
             pages=entry.pages,
-            messages=len(branch.lines),
+            messages=len({line.mid for line in branch.lines}),
             protected=len(branch.restored),
             input_bound=entry.upper,
             reservation=entry.reserve,
@@ -192,6 +257,7 @@ def summary(db: Connection, batch: dict) -> dict:
         "reason",
         "lease_until",
     )
+    manifest = json.loads(batch["skipped"])
     items = []
     for group in groups(db, batch):
         counts = one(
@@ -217,10 +283,24 @@ def summary(db: Connection, batch: dict) -> dict:
                 "reservation",
             )
         }
+        position = group["position"]
+        intact, excerpts, turns, context_only = manifest["coverage"][position - 1]
+        item.update(
+            intact=intact,
+            excerpts=excerpts,
+            turns=turns,
+            context_only=context_only,
+            window=bisect_left(manifest["endpoints"], position) + 1,
+        )
         items.append(item | counts | {"totals": json.loads(group["totals"])})
+    first_pending = next((item["position"] for item in items if item["state"] == "queued"), None)
     return {key: batch[key] for key in public} | {
         "groups": items,
-        "skipped": json.loads(batch["skipped"]),
+        "mode": manifest["mode"],
+        "material": manifest["material"],
+        "window": _window(manifest, first_pending or manifest["endpoints"][-1]),
+        "skipped": manifest["skipped"],
+        "held": manifest["held"],
         "usage": usage(db, batch),
         "blocked_group": blocked_group(db, batch) if not batch["flight"] else None,
         "busy": bool(batch["flight"]),
@@ -235,8 +315,19 @@ def cached(db: Connection, stamp: str) -> dict[str, dict]:
 
 
 def book_for(db: Connection, batch: dict, group: dict, route: Route) -> tuple[sampling.Branch, Book]:
-    branch = check_branch(db, batch, group)
-    return branch, Book(branch.lines, route, batch["language"])
+    snapshot = check_branch(db, batch, group)
+    try:
+        branch, book = sampling.prepare(
+            snapshot,
+            route,
+            batch["language"],
+            include_restored=json.loads(batch["skipped"])["include_restored"],
+        )
+    except GatewayError:
+        raise Problem("stale_version", 409) from None
+    if len(book.pages) != group["pages"] or len(branch.restored) != group["protected"]:
+        raise Problem("stale_version", 409)
+    return branch, book
 
 
 def details(db: Connection, batch: dict, group: dict, route: Route) -> dict:
@@ -244,8 +335,12 @@ def details(db: Connection, batch: dict, group: dict, route: Route) -> dict:
     result = advance(book, cached(db, group["stamp"]))
     info = {
         "id": group["id"],
-        "parts": [p.wire() | {"start": p.start, "end": p.end} for p in book.parts.values()],
-        "protected": list(branch.restored),
+        "parts": [
+            p.wire() | {"start": p.line.offset + p.start, "end": p.line.offset + p.end}
+            for p in book.parts.values()
+        ],
+        "decisions": branch.decisions,
+        "protected": [] if book.stored else list(branch.restored),
         "old": [],
         "report": None,
         "pages": [],
@@ -320,8 +415,13 @@ def _status(db: Connection, group: dict, report: Report):
 
 
 def _complete(db: Connection, batch: dict):
-    if not val(db, "SELECT 1 FROM distill_groups WHERE batch=? AND state='queued'", (batch["id"],)):
+    pending = val(
+        db, "SELECT min(position) FROM distill_groups WHERE batch=? AND state='queued'", (batch["id"],)
+    )
+    if not pending:
         update(db, "distill_batches", batch["id"], state="complete", owner="", reason="")
+    elif pending > json.loads(batch["skipped"])["approved_end"]:
+        update(db, "distill_batches", batch["id"], state="paused", owner="", reason="next_window")
 
 
 def stop(db: Connection, batch: dict, reason: str) -> None:
@@ -361,6 +461,11 @@ def claim(db: Connection, batch: dict, route: Route, now: int) -> Pending | None
     )
     if not group:
         _complete(db, batch)
+        return None
+    # A source edit can invalidate all remaining groups in a window
+    # between calls. Never carry consent over to the next window.
+    if group["position"] > json.loads(batch["skipped"])["approved_end"]:
+        stop(db, batch, "next_window")
         return None
     try:
         branch, book = book_for(db, batch, group, route)

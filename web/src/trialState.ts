@@ -13,6 +13,11 @@ export type Group = {
   pages: number;
   messages: number;
   protected: number;
+  window: number;
+  intact: number;
+  context_only: number;
+  excerpts: number;
+  turns: number;
   state: "queued" | "held" | "done" | "stale";
   totals: Record<string, number>;
   review: (typeof ratings)[number] | "";
@@ -23,6 +28,11 @@ export type Group = {
 };
 export type Batch = {
   id: string;
+  mode: "sample" | "all";
+  material: "stored" | "filtered";
+  window: { index: number; total: number; first: number; last: number };
+  available: number;
+  held: Record<string, number>;
   language: Locale;
   policy: number;
   requested: number;
@@ -58,6 +68,9 @@ export type Excerpt = {
   text: string;
   start: number;
   end: number;
+  omitted?: boolean;
+  follows?: boolean;
+  context_only?: boolean;
 };
 export type Decision = {
   status: "draft" | "record" | "project" | "need" | "conflict";
@@ -79,6 +92,7 @@ export type Decision = {
   issue?: string;
 };
 export type Detail = {
+  decisions: string[];
   parts: Excerpt[];
   approvals: Record<string, string>;
   pages: { packet: string; upper: number; core: string[]; background: Excerpt[] }[];
@@ -101,6 +115,10 @@ export type Detail = {
   } | null;
 };
 export const endpoint = "/distillation";
+export function pendingWindow(batch: Batch) {
+  return batch.groups.filter((g) => g.state === "queued" && g.window === batch.window.index);
+}
+
 export function groupStatus(group: Group, batch: Batch) {
   if (group.totals.unconfirmed) return "trialSkippedGroup";
   if (group.id === batch.blocked_group) return "trialUnconfirmed";
@@ -120,6 +138,10 @@ export function amounts(batch: Batch) {
   const metric = (key: string) => total((g) => g.totals[key] ?? 0);
   return {
     size: batch.groups.length,
+    intact: total((g) => g.intact),
+    background: total((g) => g.context_only),
+    restored: total((g) => g.protected),
+    excerpts: total((g) => g.excerpts),
     pages: total((g) => g.pages),
     bound: total((g) => g.input_bound),
     cost: total((g) => g.reservation),

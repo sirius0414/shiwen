@@ -123,12 +123,15 @@ def _schema(schema: dict) -> Draft202012Validator:
         raise GatewayError("invalid_config") from None
 
 
-def generation(route: Route, instructions: str, payload: dict, schema: dict) -> Query:
+def generation(
+    route: Route, instructions: str, payload: dict, schema: dict, *, stored_exchange: bool = False
+) -> Query:
     if not isinstance(instructions, str) or not instructions.strip() or not isinstance(payload, dict):
         raise GatewayError("invalid_config")
     validator = _schema(schema)
     user = {"role": "user", "content": _validate_query(route, payload).decode()}
-    _safe_inputs((payload, user["content"]))
+    if stored_exchange is not True:
+        _safe_inputs((payload, user["content"]))
     contract = {"name": "shiwen", "schema": schema, "strict": True}
     effort = route.reasoning_effort if isinstance(route, ConnectionRoute) else None
     if route.format == "json_object":

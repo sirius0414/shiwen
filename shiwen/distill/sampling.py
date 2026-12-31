@@ -12,7 +12,7 @@ from sqlite3 import Connection, Row
 from .. import exclusions, knowledge, maintenance
 from ..db import Problem, digest, one, rows, val
 from ..gateway import GatewayError, Route
-from ..privacy import safe_for_model
+from . import screening
 from .contract import VERSION
 from .packets import Book, Line
 
@@ -30,7 +30,15 @@ class Choice:
     size: str
     language: str
     turns: int = 1
-    restored: bool = False
+
+
+@dataclass(frozen=True, repr=False)
+class Snapshot:
+    scope: str
+    anchor: str
+    stamp: str
+    turns: tuple[screening.Turn, ...]
+    stored: bool = False
 
 
 @dataclass(frozen=True, repr=False)
@@ -40,6 +48,7 @@ class Branch:
     stamp: str
     lines: tuple[Line, ...]
     restored: tuple[int, ...]
+    decisions: tuple[str, ...]
 
 
 @dataclass(frozen=True, repr=False)
@@ -56,6 +65,10 @@ class Selection:
     selected: list[Selected] = field(default_factory=list)
     skipped: Counter = field(default_factory=Counter)
     available: int = 0
+    mode: str = "sample"
+    held: Counter = field(default_factory=Counter)
+    include_restored: bool = False
+    stored: bool = False
 
 
 _PROJECT = re.compile(
@@ -82,7 +95,6 @@ def population(db: Connection, scopes: list[str]) -> list[Choice]:
     sql = f"""SELECT m.scope_id AS sid,s.kind,m.thread_id,m.branch,m.id,m.role,m.kind AS category,
                  CASE WHEN m.role='user' THEN substr(r.text,1,180) ELSE '' END AS cue,
                  length(r.text) AS size,
-                 EXISTS(SELECT 1 FROM restored_messages h WHERE h.message_id=m.id) AS archived,
                  EXISTS(SELECT 1 FROM parts p JOIN knowledge k ON k.id=p.knowledge_id
                         WHERE p.message_id=m.id AND k.active_id<>'') AS known,
                  EXISTS(SELECT 1 FROM parts p JOIN knowledge k ON k.id=p.knowledge_id
@@ -104,8 +116,6 @@ def _choices(messages: Iterable[Row]) -> list[Choice]:
             key, {"n": 0, "size": 0, "source": m["kind"], "tags": set(), "zh": False}
         )
         group["size"] += m["size"]
-        if m["archived"]:
-            group["archived"] = True
         if m["role"] != "user":
             continue
         group.setdefault("anchor", m["id"])
@@ -141,21 +151,21 @@ def _choices(messages: Iterable[Row]) -> list[Choice]:
                 size,
                 "zh-CN" if g["zh"] else "other",
                 g["n"],
-                g.get("archived", False),
             )
         )
     return result
 
 
-def _check_exclusions(db: Connection, sid: str, turns: list[list[dict]]) -> None:
+def _exclusion_check(db: Connection, sid: str) -> Callable[[list[dict]], bool]:
     if not val(
         db,
         """SELECT 1 FROM exclusions WHERE thread_id='' AND
                      (scope_id=? OR knowledge_key GLOB 'mirror-entry:*') LIMIT 1""",
         (sid,),
     ):
-        return
-    for messages in turns:
+        return lambda _: False
+
+    def check(messages: list[dict]) -> bool:
         question, *answers = (
             knowledge.Message(
                 ref=m["head"], role=m["role"], text=m["text"], split_version=m["split_version"]
@@ -165,12 +175,13 @@ def _check_exclusions(db: Connection, sid: str, turns: list[list[dict]]) -> None
         try:
             old = knowledge.analyze_turn(question, answers)
         except ValueError:
-            raise Problem("protected", 409) from None
-        if any(exclusions.excluded(db, messages[0], part) for part in old.parts):
-            raise Problem("protected", 409)
+            return True
+        return any(exclusions.excluded(db, messages[0], part) for part in old.parts)
+
+    return check
 
 
-def load(db: Connection, anchor: str, *, policy: int, language: str) -> Branch:
+def load(db: Connection, anchor: str, *, policy: int, language: str, stored: bool = False) -> Snapshot:
     source = one(
         db,
         """SELECT m.scope_id,m.thread_id,m.branch,s.revision,s.first_at
@@ -194,66 +205,60 @@ def load(db: Connection, anchor: str, *, policy: int, language: str) -> Branch:
                  ORDER BY m.sent_at,m.received_at,(SELECT rowid FROM messages WHERE id=m.id)""",
         (scope, source["thread_id"], source["branch"]),
     )
-    turns = _turns(data)
-    _check_exclusions(db, scope, turns)
-    lines = _lines(turns)
-    protected = tuple(
-        turn for turn, group in enumerate(turns, 1) if maintenance.restored_question(db, group[0]["id"])
+    turns = screening.inspect(
+        data,
+        excluded=_exclusion_check(db, scope),
+        restored=partial(maintenance.restored_question, db),
+        stored=stored,
     )
+    # Seal even the messages that were withheld. Changes to a missing premise
+    # or a protected correction must invalidate every dependent preview.
     stamp = digest(
         VERSION,
         language,
         policy,
+        stored,
         source,
-        [
+        data,
+        [(t.number, t.reason, t.restored, t.revision, t.follows, t.record) for t in turns],
+    )
+    return Snapshot(scope, anchor, stamp, turns, stored)
+
+
+def prepare(
+    snapshot: Snapshot, route: Route, language: str, *, include_restored: bool
+) -> tuple[Branch, Book]:
+    plan, book = screening.pack(
+        snapshot.turns, route, language, include_restored=include_restored, stored=snapshot.stored
+    )
+    if not book:
+        reason = next(
             (
-                m["id"],
-                m["head"],
-                m["generation"],
-                m["sent_at"],
-                m["parent_id"],
-                m["role"],
-                digest(m["text"]),
-            )
-            for m in data
-        ],
-        protected,
+                key
+                for key in (
+                    "restored_protected",
+                    "context_gap",
+                    "unsafe_input",
+                    "protected",
+                    "source_excluded",
+                    "too_large",
+                    "one_off_task",
+                    "current_status",
+                    "project_fact",
+                    "conversation_only",
+                    "insufficient_evidence",
+                    "time_unavailable",
+                    "no_reply",
+                )
+                if key in plan.decisions
+            ),
+            "insufficient_evidence",
+        )
+        raise Problem(reason, 409, plan.counts)
+    branch = Branch(
+        snapshot.scope, snapshot.anchor, snapshot.stamp, plan.lines, plan.restored, plan.decisions
     )
-    return Branch(scope, anchor, stamp, lines, protected)
-
-
-def _turns(data: list[dict]) -> list[list[dict]]:
-    if not data or len(data) > 512 or sum(len(m["text"]) for m in data) > 800_000:
-        raise Problem("too_large", 409)
-    ordered = {}
-    for m in data:
-        if not m["permitted"]:
-            raise Problem("scope_denied", 403)
-        if (
-            not m["complete"]
-            or m["dirty"]
-            or m["status"] in ("needs_review", "processing")
-            or (m["role"] == "assistant" and not m["connected"])
-        ):
-            raise Problem("insufficient_evidence", 409)
-        if m["held"] or m["manual"] != "{}" or not safe_for_model(m["text"]):
-            raise Problem("protected", 409)
-        if m["role"] == "user":
-            ordered[m["external_id"]] = [m]
-    for m in data:
-        if m["role"] == "assistant":
-            if m["parent_id"] not in ordered:
-                raise Problem("insufficient_evidence", 409)
-            ordered[m["parent_id"]].append(m)
-    return list(ordered.values())
-
-
-def _lines(turns: list[list[dict]]) -> tuple[Line, ...]:
-    return tuple(
-        Line(m["id"], m["head"], turn, m["role"], m["text"])
-        for turn, group in enumerate(turns, 1)
-        for m in group
-    )
+    return branch, book
 
 
 def _assign(pool: list[Choice], limit: int, seed: str) -> list[tuple[str, Choice]]:
@@ -314,52 +319,100 @@ def select(
     limit: int,
     seed: str,
     include_restored: bool = False,
+    mode: str = "sample",
+    stored: bool = False,
 ) -> Selection:
-    if not 1 <= limit <= MAX_GROUPS:
+    if not 1 <= limit <= MAX_GROUPS or mode not in ("sample", "all"):
         raise Problem("invalid_request")
     pool = population(db, scopes)
-    get_branch = partial(load, db, policy=policy, language=language)
-    return _sample(pool, get_branch, route, language, limit, seed, include_restored)
+    get_branch = partial(load, db, policy=policy, language=language, stored=stored)
+    result = _sample(
+        pool, get_branch, route, language, limit, seed, include_restored, mode, stored=stored
+    )
+    if mode == "all":
+        # Count branches with no usable anchor without retrieving their content.
+        missing = one(
+            db,
+            f"""SELECT count(*) AS branches,coalesce(sum(questions-dated),0) AS outside,
+                       coalesce(sum(dated),0) AS incomplete FROM (
+              SELECT count(*) FILTER (WHERE m.role='user') AS questions,
+                     count(*) FILTER (WHERE m.role='user' AND d.id IS NOT NULL) AS dated
+              FROM visible_messages m JOIN revisions r ON r.id=m.head AND r.message_id=m.id
+              LEFT JOIN delivery_messages d ON d.id=m.id
+              WHERE m.scope_id IN ({",".join("?" for _ in scopes)}) AND m.role IN ('user','assistant')
+              GROUP BY m.scope_id,m.thread_id,m.branch
+              HAVING count(*) FILTER (WHERE m.role='user' AND d.id IS NOT NULL AND r.complete)=0)""",
+            scopes,
+            required=True,
+        )
+        if missing["branches"]:
+            result.skipped["no_anchor"] += missing["branches"]
+            result.available += missing["branches"]
+        if missing["outside"]:
+            result.held["time_unavailable"] += missing["outside"]
+        if missing["incomplete"]:
+            result.held["insufficient_evidence"] += missing["incomplete"]
+    return result
 
 
 def _sample(
     pool: list[Choice],
-    get_branch: Callable[[str], Branch],
+    get_branch: Callable[[str], Snapshot],
     route: Route,
     language: str,
     limit: int,
     seed: str,
     include_restored: bool,
+    mode: str = "sample",
+    *,
+    stored: bool = False,
 ) -> Selection:
-    result = Selection(available=len({(c.scope, c.thread) for c in pool}))
-    if not include_restored:
-        ordinary = [item for item in pool if not item.restored]
-        if len(ordinary) != len(pool):
-            result.skipped["restored_protected"] = len(pool) - len(ordinary)
-        pool = ordinary
+    exhaustive = mode == "all"
+    result = Selection(
+        available=len(pool) if exhaustive else len({(c.scope, c.thread) for c in pool}),
+        mode=mode,
+        include_restored=include_restored,
+        stored=stored,
+    )
     checked = {}
     while pool:
         refused = set()
-        matched = _assign(pool, limit, seed)
+        if exhaustive:
+            # A fixed manifest with one position per branch. Never repeatedly
+            # sample a large population to simulate a complete traversal.
+            matched = [
+                (next(tag for tag in BUCKETS if tag in item.buckets), item)
+                for item in sorted(pool, key=lambda c: (c.scope, c.thread, c.anchor))
+            ]
+        else:
+            matched = _assign(pool, limit, seed)
         if not matched:
             break
         seen = set()
         for _tag, choice in matched:
             if choice.anchor not in checked:
                 try:
-                    branch = get_branch(choice.anchor)
+                    branch, book = prepare(
+                        get_branch(choice.anchor), route, language, include_restored=include_restored
+                    )
                     if branch.restored and not include_restored:
                         raise Problem("restored_protected", 409)
-                    book = Book(branch.lines, route, language)
                     checked[choice.anchor] = (
                         branch,
                         len(book.pages),
                         sum(p.upper for p in book.pages),
                         sum(p.reserve for p in book.pages),
-                        digest([(p.role, p.text) for p in branch.lines]),
+                        digest(
+                            [
+                                (p.role, p.text, p.omitted, p.section, p.follows, p.context_only)
+                                for p in branch.lines
+                            ]
+                        ),
                     )
                 except (Problem, GatewayError) as exc:
                     result.skipped[exc.code] += 1
+                    if isinstance(exc, Problem) and isinstance(exc.current, dict):
+                        result.held.update(exc.current)
                     refused.add(choice.anchor)
                     continue
             fingerprint = checked[choice.anchor][-1]
@@ -367,10 +420,13 @@ def _sample(
                 result.skipped["duplicate"] += 1
                 refused.add(choice.anchor)
             seen.add(fingerprint)
-        if not refused:
+        if exhaustive or not refused:
             for tag, item in matched:
+                if item.anchor in refused:
+                    continue
                 branch, pages, upper, reserve, _ = checked[item.anchor]
                 result.selected.append(Selected(branch, tag, pages, upper, reserve))
+                result.held.update(x for x in branch.decisions if x not in ("intact", "excerpt"))
             break
         pool = [item for item in pool if item.anchor not in refused]
     return result
