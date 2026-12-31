@@ -557,6 +557,8 @@ class Gateway:
                     raise GatewayError("stale")
                 return result
             except GatewayError as error:
+                if error.code == "invalid_output" and receipt.sent:
+                    error.response_stage = receipt.check.failure
                 failure = error
                 raise
             except BaseException:

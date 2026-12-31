@@ -254,6 +254,7 @@ def pack(
     *,
     include_restored: bool,
     stored: bool = False,
+    legacy: bool = False,
 ) -> tuple[Plan, Book | None]:
     """Re-evaluate context if a single exchange fails the stricter wire check."""
     if not include_restored:
@@ -265,7 +266,7 @@ def pack(
     if not plan.lines:
         return plan, None
     try:
-        return plan, Book(plan.lines, route, language, stored=stored)
+        return plan, Book(plan.lines, route, language, stored=stored, legacy=legacy)
     except GatewayError as exc:
         if exc.code not in ("too_large", "unsafe_input"):
             raise
@@ -283,6 +284,7 @@ def pack(
                     route,
                     language,
                     stored=stored,
+                    legacy=legacy,
                 )
             except GatewayError as error:
                 if error.code not in ("too_large", "unsafe_input"):
@@ -291,4 +293,4 @@ def pack(
         if not failed:
             raise
     plan = resolve(turns, failed)
-    return plan, Book(plan.lines, route, language, stored=stored) if plan.lines else None
+    return plan, Book(plan.lines, route, language, stored=stored, legacy=legacy) if plan.lines else None

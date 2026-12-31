@@ -10,7 +10,18 @@ from ..db import digest
 from ..gateway import GatewayError, RequestTooLarge, Route, protocol
 from ..gateway.config import encode
 from ..privacy import contains_mask, safe_for_model
-from .contract import CHECK_CHANGES, DRAFT, DRAFT_PLAIN_SCHEMA, DRAFT_SCHEMA, READ, READ_SCHEMA
+from .contract import (
+    CHECK_CHANGES,
+    COMPOSE,
+    DRAFT,
+    DRAFT_PLAIN_SCHEMA,
+    DRAFT_SCHEMA,
+    EVIDENCE_SCHEMA,
+    INITIAL,
+    LOCATE,
+    READ,
+    READ_SCHEMA,
+)
 
 MAX_PAGES = 96
 MAX_UNITS = 8
@@ -71,13 +82,14 @@ class Request:
     reserve: int
     refs: dict[str, Part] = field(compare=False)
     stored: bool = False
+    legacy: bool = False
 
     @property
     def key(self) -> str:
         return digest(self.stage, self.payload, self.stored)
 
     def arguments(self) -> dict:
-        instructions, schema = _format(self.stage, self.payload)
+        instructions, schema = _format(self.stage, self.payload, self.legacy)
         return {
             "instructions": instructions,
             "schema": schema,
@@ -86,12 +98,31 @@ class Request:
         }
 
 
-def _format(stage: str, payload: dict) -> tuple[str, dict]:
+def _format(stage: str, payload: dict, legacy: bool) -> tuple[str, dict]:
+    if "segment" in payload:
+        return LOCATE, EVIDENCE_SCHEMA
     if stage != "draft":
-        return READ, READ_SCHEMA
+        return (READ if legacy else INITIAL), READ_SCHEMA
+    prompt = DRAFT if legacy else COMPOSE
     if payload["must_check"]:
-        return DRAFT + CHECK_CHANGES, DRAFT_SCHEMA
-    return DRAFT, DRAFT_PLAIN_SCHEMA
+        return prompt + CHECK_CHANGES, DRAFT_SCHEMA
+    return prompt, DRAFT_PLAIN_SCHEMA
+
+
+_ASCII_RUN = re.compile(rb"[a-zA-Z0-9]+")
+_CJK = re.compile(r"[\u3400-\u9fff]")
+
+
+def context_estimate(data: bytes) -> int:
+    """A planning estimate only. Keep wire limits and billing reservations byte based."""
+    # Count two tokens per Han character, half a token per alphanumeric ASCII
+    # character rounded up per run, and one per remaining byte. No remote tokenizer.
+    return (
+        len(data)
+        + _ENVELOPE
+        - len(_CJK.findall(data.decode()))
+        - sum(len(run) // 2 for run in _ASCII_RUN.findall(data))
+    )
 
 
 def _size(value: object) -> int:
@@ -168,13 +199,23 @@ def _copyable(unit: Unit) -> bool:
 
 
 class Book:
-    """One branch at one immutable snapshot. Byte bounds also work without a tokenizer download."""
+    """Keep complete initial pages small and budget longer synthesis independently."""
 
-    def __init__(self, lines: tuple[Line, ...], route: Route, language: str, *, stored: bool = False):
+    def __init__(
+        self,
+        lines: tuple[Line, ...],
+        route: Route,
+        language: str,
+        *,
+        stored: bool = False,
+        legacy: bool = False,
+    ):
         self.route = route
         self.language = language
         self.stored = stored
-        self.cap = min(INPUT_LIMIT, DEFAULT_WINDOW - route.max_output_tokens - _MARGIN)
+        self.legacy = legacy
+        self.token_budget = DEFAULT_WINDOW - route.max_output_tokens - _MARGIN
+        self.cap = min(INPUT_LIMIT, self.token_budget)
         self.parts: dict[str, Part] = {}
         if not lines or any(not line.text.strip() for line in lines):
             raise GatewayError("insufficient_evidence")
@@ -182,7 +223,7 @@ class Book:
             raise GatewayError("unsafe_input")
         if sum(len(line.text) for line in lines) > 800_000:
             raise RequestTooLarge()
-        empty = len(protocol.generation(route, READ, {}, READ_SCHEMA).data)
+        empty = len(protocol.generation(route, READ if legacy else INITIAL, {}, READ_SCHEMA).data)
         usable = min(self.cap - _ENVELOPE, route.max_input_bytes) - empty - 450
         if usable < 800:
             raise RequestTooLarge()
@@ -203,13 +244,16 @@ class Book:
         self.pages = self._pages()
 
     def _request(self, stage: str, payload: dict, parts: list[Part]) -> Request:
-        instructions, schema = _format(stage, payload)
+        instructions, schema = _format(stage, payload, self.legacy)
         query = protocol.generation(
             self.route, instructions, payload, schema, stored_exchange=self.stored
         )
         # Conservative UTF-8 upper bound for byte-level tokenizers, including wire formatting.
         upper = len(query.data) + _ENVELOPE
-        if upper > self.cap:
+        if not self.legacy and (stage == "draft" or "segment" in payload):
+            if upper > self.token_budget and context_estimate(query.data) > self.token_budget:
+                raise RequestTooLarge()
+        elif upper > self.cap:
             raise RequestTooLarge()
         return Request(
             stage,
@@ -218,6 +262,7 @@ class Book:
             self.route.cost(upper, self.route.max_output_tokens),
             {part.ref: part for part in parts},
             self.stored,
+            self.legacy,
         )
 
     def _pages(self) -> tuple[Request, ...]:
@@ -298,6 +343,7 @@ class Book:
         *,
         stage: str = "read",
         gap: str = "",
+        retry: dict | None = None,
     ) -> Request:
         payload = {
             "packet": packet,
@@ -309,6 +355,8 @@ class Book:
         }
         if gap:
             payload["gap"] = gap
+        if retry:
+            payload["retry"] = retry
         parts = [p for u in units for p in u.parts]
         section = parts[0].line.section
         if any(p.line.section != section for p in parts):
@@ -329,6 +377,54 @@ class Book:
             req, payload, parts = trial, trial.payload, [*parts, part]
         return req
 
+    def repair(self, request: Request, diagnosis: dict, units: list[str]) -> Request:
+        """Never send provider output or a neighbouring intent as the subject of a repair."""
+        src = request.payload
+        retry = {k: diagnosis[k] for k in ("cause", "field") if k in diagnosis}
+        if "core" not in src:
+            return self._request(request.stage, src | {"retry": retry}, list(request.refs.values()))
+        selected = [self.index[u["id"]] for u in src["core"] if not units or u["id"] in units]
+        background = []
+        if units:
+            # A focused retry can separate the question from a continued reply
+            # that originally shared the page. Keep that question as context.
+            for unit in selected:
+                turn = unit.parts[0].line.turn
+                parent = self.by_turn[turn][0]
+                if parent.line.role == "user" and parent.whole and parent.ref in request.refs:
+                    background.append(parent)
+                if parent.line.follows:
+                    previous = self.by_turn.get(turn - 1, ())
+                    if previous:
+                        background.extend(
+                            (self.edge(previous[0], tail=False), self.edge(previous[-1], tail=True))
+                        )
+        background.extend(request.refs[p["ref"]] for p in src["background"])
+        return self.reading(
+            selected,
+            src["packet"] + "r",
+            src["page"],
+            background,
+            stage=request.stage,
+            gap=src.get("gap", ""),
+            retry=retry,
+        )
+
+    def segment(self, key: str, locator: str, parts: list[Part], amendments: set[str]) -> Request:
+        if len({part.line.section for part in parts}) != 1:
+            raise GatewayError("insufficient_evidence")
+        return self._request(
+            "context",
+            {
+                "segment": key,
+                "language": self.language,
+                "locator": locator,
+                "change_refs": [p.ref for p in parts if p.ref in amendments],
+                "parts": [p.wire() for p in parts],
+            },
+            parts,
+        )
+
     def halve(self, request: Request) -> list[Request]:
         obj = request.payload
         units = [self.index[u["id"]] for u in obj["core"]]
@@ -336,7 +432,15 @@ class Book:
             return []
         middle = len(units) // 2
         return [
-            self.reading(half, obj["packet"] + tag, obj["page"], nearby)
+            self.reading(
+                half,
+                obj["packet"] + tag,
+                obj["page"],
+                nearby,
+                stage=request.stage,
+                gap=obj.get("gap", ""),
+                retry=obj.get("retry"),
+            )
             for half, tag, nearby in (
                 (units[:middle], "a", [self.edge(units[middle].parts[0], tail=False)]),
                 (units[middle:], "b", [self.edge(units[middle - 1].parts[-1], tail=True)]),

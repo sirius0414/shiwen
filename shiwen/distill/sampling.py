@@ -13,7 +13,7 @@ from .. import exclusions, knowledge, maintenance
 from ..db import Problem, digest, one, rows, val
 from ..gateway import GatewayError, Route
 from . import screening
-from .contract import VERSION
+from .contract import LEGACY, VERSION
 from .packets import Book, Line
 
 BUCKETS = ("concept", "project", "context", "conflict", "unmapped")
@@ -181,7 +181,16 @@ def _exclusion_check(db: Connection, sid: str) -> Callable[[list[dict]], bool]:
     return check
 
 
-def load(db: Connection, anchor: str, *, policy: int, language: str, stored: bool = False) -> Snapshot:
+def load(
+    db: Connection,
+    anchor: str,
+    *,
+    policy: int,
+    language: str,
+    stored: bool = False,
+    protocol: str = VERSION,
+    namespace: str = "",
+) -> Snapshot:
     source = one(
         db,
         """SELECT m.scope_id,m.thread_id,m.branch,s.revision,s.first_at
@@ -214,7 +223,7 @@ def load(db: Connection, anchor: str, *, policy: int, language: str, stored: boo
     # Seal even the messages that were withheld. Changes to a missing premise
     # or a protected correction must invalidate every dependent preview.
     stamp = digest(
-        VERSION,
+        protocol,
         language,
         policy,
         stored,
@@ -222,14 +231,21 @@ def load(db: Connection, anchor: str, *, policy: int, language: str, stored: boo
         data,
         [(t.number, t.reason, t.restored, t.revision, t.follows, t.record) for t in turns],
     )
+    if namespace:
+        stamp = digest(stamp, namespace)
     return Snapshot(scope, anchor, stamp, turns, stored)
 
 
 def prepare(
-    snapshot: Snapshot, route: Route, language: str, *, include_restored: bool
+    snapshot: Snapshot, route: Route, language: str, *, include_restored: bool, protocol: str = VERSION
 ) -> tuple[Branch, Book]:
     plan, book = screening.pack(
-        snapshot.turns, route, language, include_restored=include_restored, stored=snapshot.stored
+        snapshot.turns,
+        route,
+        language,
+        include_restored=include_restored,
+        stored=snapshot.stored,
+        legacy=protocol == LEGACY,
     )
     if not book:
         reason = next(

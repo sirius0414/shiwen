@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from ..gateway import GatewayError, RequestTooLarge
 from ..knowledge.policy import CONDITION, CORRECTION, EXCEPTION
 from ..knowledge.quantities import negated
+from . import evidence, recovery
 from .packets import Book, Part, Request
 from .validation import can_quote, project_lookup
 
@@ -31,6 +32,7 @@ class Report:
     items: list[dict]
     changes: list[dict]
     issues: list[str]
+    diagnostics: list[dict] = field(default_factory=list)
 
     @property
     def totals(self) -> dict[str, int]:
@@ -46,15 +48,23 @@ class Report:
         )
 
 
-def _readings(book: Book, results: dict, req: Request):
+def _readings(book: Book, results: dict, req: Request, log: list[dict]):
     answer = results.get(req.key)
-    if answer is None:
-        yield req, None
-    elif answer.get("overflow") and (children := book.halve(req)):
+    if answer and answer.get("overflow") and (children := book.halve(req)):
+        if not book.legacy:
+            log.append(
+                {
+                    "stage": req.stage,
+                    "packet": recovery.position(req),
+                    "field": "items",
+                    "cause": "incomplete",
+                    "outcome": "split",
+                }
+            )
         for part in children:
-            yield from _readings(book, results, part)
+            yield from _readings(book, results, part, log)
     else:
-        yield req, answer
+        yield req, recovery.resolve(book, req, results, log)
 
 
 def _supplement(
@@ -120,8 +130,8 @@ def _reconcile(book: Book, decisions: list[dict], events: list[dict]):
             merged[key] = dict(item)
         else:
             previous = merged[key]
-            for field in ("units", "refs"):
-                previous[field] = list(dict.fromkeys(previous[field] + item[field]))
+            for name in ("units", "refs"):
+                previous[name] = list(dict.fromkeys(previous[name] + item[name]))
             previous["copy"] = []
     explicit = {ref for e in events for ref in e["source"]}
     for part in book.parts.values():
@@ -153,7 +163,9 @@ def _qualification(part: Part) -> bool:
     )
 
 
-def _draft(book: Book, item: dict, events: list[dict], number: int) -> Request:
+def _draft(
+    book: Book, item: dict, events: list[dict], number: int, results: dict, log: list[dict]
+) -> Request:
     turns = {p.line.turn for u in item["units"] for p in book.index[u].parts if not p.line.context_only}
     if not turns:
         raise GatewayError("insufficient_evidence")
@@ -169,14 +181,15 @@ def _draft(book: Book, item: dict, events: list[dict], number: int) -> Request:
             cited.update(p.ref for p in book.by_turn[turn])
     # An explicit target may live on another page. Treat unknown targets as potentially
     # relevant to every candidate. Never drop contrary evidence to fit a request.
-    must = []
-    for i, e in enumerate(events, 1):
+    must = [] if book.legacy else evidence.relevant(book, turns, cited, events)
+    for i, e in enumerate(events if book.legacy else [], 1):
         section = book.parts[e["source"][0]].line.section
         if section != direct[0].line.section:
             if section > direct[0].line.section and not e["target"]:
                 raise GatewayError("insufficient_evidence")
             continue
         must.append({"id": f"e{i}", "kind": e["kind"], "source": e["source"], "target": e["target"]})
+    for e in must:
         cited.update(e["source"])
         cited.update(e["target"])
     context = [p for p in book.parts.values() if p.ref in cited and p.line.turn not in turns]
@@ -190,9 +203,16 @@ def _draft(book: Book, item: dict, events: list[dict], number: int) -> Request:
             for p in direct
             if p.ref in cited or p.line.role == "user" or p.line.omitted or _qualification(p)
         ]
-        if len(essential) == len(direct):
+        if len(essential) != len(direct):
+            try:
+                return book.synthesis(f"c{number}", item["focus"], essential, context, must)
+            except RequestTooLarge:
+                pass
+        if book.legacy:
             raise
-        return book.synthesis(f"c{number}", item["focus"], essential, context, must)
+        return evidence.narrow(
+            book, f"c{number}", item["focus"], direct, context, must, results, log, _qualification
+        )
 
 
 def _decision(item: dict, **extra: Any) -> dict:
@@ -208,7 +228,7 @@ def _decision(item: dict, **extra: Any) -> dict:
 
 
 def advance(book: Book, results: dict[str, dict]) -> Request | Report:
-    """An incomplete initial reading blocks the entire branch. Do not charge for cached steps."""
+    """Issue only the next uncached request. Preserve independent decisions on partial failure."""
     try:
         return _advance(book, results)
     except GatewayError as error:
@@ -222,14 +242,25 @@ def _advance(book: Book, results: dict[str, dict]) -> Request | Report:
     events = []
     issues = []
     pending = []
+    diagnostics = []
+    unread = set()
+
+    def collect(req: Request, obj: dict) -> list[dict]:
+        events.extend(obj.get("changes", []))
+        if obj.get("overflow") or obj.get("error"):
+            issue = obj.get("error", "incomplete")
+            if book.legacy:
+                raise GatewayError(issue)
+            issues.append(issue)
+            for u in obj.get("failed") or [v["id"] for v in req.payload["core"]]:
+                unread.update(p.line.turn for p in book.index[u].parts)
+        return obj.get("items", [])
+
     for page in book.pages:
-        for req, obj in _readings(book, results, page):
-            if obj is None:
-                return req
-            if obj.get("overflow") or obj.get("error"):
-                return Report([], [], [obj.get("error", "incomplete")])
-            events.extend(obj["changes"])
-            for item in obj["items"]:
+        for req, obj in _readings(book, results, page, diagnostics):
+            if isinstance(obj, Request):
+                return obj
+            for item in collect(req, obj):
                 if item["route"] == "need":
                     pending.append((req, item))
                 else:
@@ -241,23 +272,25 @@ def _advance(book: Book, results: dict[str, dict]) -> Request | Report:
             extra = _supplement(book, gap, previous, seen, pos, attempt)
             if not extra:
                 break
-            answer = results.get(extra.key)
-            if answer is None:
-                return extra
-            if answer.get("error") or answer.get("overflow"):
-                return Report([], [], [answer.get("error", "incomplete")])
-            events.extend(answer["changes"])
-            if len(answer["items"]) != 1 or answer["items"][0]["route"] != "need":
-                items.extend(answer["items"])
+            answer = recovery.resolve(book, extra, results, diagnostics)
+            if isinstance(answer, Request):
+                return answer
+            additional = collect(extra, answer)
+            if not additional:
+                break
+            if len(additional) != 1 or additional[0]["route"] != "need":
+                items.extend(additional)
                 gap = None
                 break
-            gap = answer["items"][0]
+            gap = additional[0]
             seen.update(extra.refs)
             previous = extra
         if gap:
             items.append(gap)
     counts = Counter(u for item in items for u in item["units"])
     decisions = list(_reconcile(book, items, events))
+    if not book.legacy:
+        decisions = evidence.consolidate(book, decisions)
     unique = []
     for event in events:
         if event not in unique:
@@ -267,24 +300,52 @@ def _advance(book: Book, results: dict[str, dict]) -> Request | Report:
         if item["route"] != "candidate":
             out.append(_decision(item))
             continue
+        turns = {p.line.turn for u in item["units"] for p in book.index[u].parts}
+        if unread:
+            # A later unread page could contain a correction, even with no marker.
+            # Independent later questions remain eligible, along with valid records.
+            linked = evidence.parents(book, turns | {book.parts[r].line.turn for r in item["refs"]})
+            if unread & linked or max(unread) >= min(linked):
+                out.append(_decision(item, status="need", issue="unread_context"))
+                continue
         if excerpt := _excerpt(book, item, unique, counts):
             out.append(_decision(item, **excerpt))
             continue
         try:
-            req = _draft(book, item, unique, pos)
+            req = _draft(book, item, unique, pos, results, diagnostics)
         except GatewayError as error:
-            if error.code not in ("insufficient_evidence", "too_large"):
+            if error.code not in (
+                "insufficient_evidence",
+                "too_large",
+                "unclear_scope",
+                "incomplete",
+                "invalid_output",
+                "unsupported_claim",
+            ):
                 raise
             issues.append(error.code)
+            diagnostics.append(
+                {
+                    "packet": f"c{pos}",
+                    "stage": "draft",
+                    "cause": error.code,
+                    "outcome": "held",
+                    "field": "evidence",
+                }
+            )
             out.append(_decision(item, status="need", issue=error.code))
             continue
-        result = results.get(req.key)
-        if result is None:
+        if "segment" in req.payload:
             return req
+        result = recovery.resolve(book, req, results, diagnostics)
+        if isinstance(result, Request):
+            return result
         if result.get("error") or result.get("overflow"):
             issue = result.get("error", "incomplete")
             issues.append(issue)
-            out.append(_decision(item, status="need", issue=issue))
+            out.append(
+                _decision(item, status="need", issue=result.get("diagnosis", {}).get("cause", issue))
+            )
         else:
             out.append(_decision(item, via="draft", **result))
-    return Report(out, unique, issues)
+    return Report(out, unique, issues, diagnostics)

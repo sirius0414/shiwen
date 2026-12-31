@@ -14,8 +14,8 @@ from ..contracts import Input, Locale
 from ..db import Problem, digest, uid, update
 from ..gateway import GatewayError, connections
 from ..model_api import ExpectedRevision, PreviewID, _problem, _service, seal_preview
-from . import reconnect, sampling, session
-from .validation import validate
+from . import reconnect, repeat, sampling, session
+from .validation import checkpoint
 
 router = APIRouter(prefix="/distillation")
 Key = Annotated[str, Field(pattern="^[a-f0-9]{32}$")]
@@ -42,6 +42,10 @@ class Group(Batch):
 
 class Grade(Group):
     review: Literal["", "useful", "unnecessary", "missing", "incorrect", "uncertain"]
+
+
+class Repeat(Batch):
+    preview_id: PreviewID
 
 
 class Skip(Group):
@@ -90,7 +94,7 @@ def _view(request, db, batch):
         data["mode"],
         data["material"],
         data["window"],
-        [(g["id"], g["state"], g["protected"]) for g in data["groups"]],
+        [(g["id"], g["state"], g["protected"], g["review"]) for g in data["groups"]],
     )
     return data
 
@@ -138,6 +142,23 @@ def preview(request: Request, data: Selection):
             db, selection, data.expected_revision, data.language, data.count, env.clock()
         )
         return _view(request, db, batch)
+
+
+@router.post("/repeat")
+def repeat_sample(request: Request, data: Repeat):
+    env = _service(request, write=True)
+    _expire(request, env)
+    with auth.session(request) as db:
+        batch = session.current(db, data.batch)
+    route = _route(env, batch["policy"])
+    with auth.session(request, write=True) as db:
+        batch = session.current(db, data.batch)
+        view = _view(request, db, batch)
+        if not hmac.compare_digest(view["preview_id"], data.preview_id):
+            raise Problem("stale_preview", 409)
+        if not view["repeatable"]:
+            raise Problem("trial_busy", 409)
+        return _view(request, db, repeat.prepare(db, batch, route, env.clock()))
 
 
 @router.post("/group")
@@ -256,9 +277,14 @@ def step(request: Request, data: Next):
             authorize=authorized,
             background=False,
         )
-        result = validate(pending.request, response)
+        result = checkpoint(pending.request, response)
     except GatewayError as exc:
         code = exc.code
+        if exc.response_stage and not pending.request.legacy:
+            result = {
+                "error": code,
+                "diagnosis": {"cause": exc.response_stage, "field": exc.response_field or "response"},
+            }
         delay = exc.retry_after
     with auth.session(request, write=True) as db:
         session.finish(db, pending, env.clock(), result, code)

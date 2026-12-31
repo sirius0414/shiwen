@@ -31,6 +31,8 @@ class GatewayError(Exception):
     ):
         super().__init__(code)
         self.code = code
+        self.response_stage = ""
+        self.response_field = ""
         self.retryable = retryable
         self.retry_after = retry_after
         self.fallback_to_rules = fallback_to_rules

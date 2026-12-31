@@ -14,7 +14,7 @@ from ..db import Problem, insert, one, put, rows, uid
 from ..gateway import connections
 from ..model_api import seal_preview
 from . import session
-from .contract import VERSION
+from .contract import SUPPORTED
 
 
 def offer(db: Connection, request: Request, env, selected: str, revision: int) -> dict | None:
@@ -24,7 +24,7 @@ def offer(db: Connection, request: Request, env, selected: str, revision: int) -
     if (
         not batch
         or batch["policy"] != revision
-        or batch["protocol"] != VERSION
+        or batch["protocol"] not in SUPPORTED
         or now >= batch["created"] + session.LIFETIME
         or (batch["flight"] and batch["lease_until"] > now)
     ):

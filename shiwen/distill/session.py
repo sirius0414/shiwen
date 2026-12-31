@@ -13,7 +13,7 @@ from ..gateway import GatewayError, Route
 from ..gateway.config import digest as gateway_digest
 from ..tasks import policy_version
 from . import sampling
-from .contract import VERSION
+from .contract import LEGACY, SUPPORTED, VERSION
 from .engine import Report, advance
 from .packets import Book, Request
 
@@ -31,7 +31,10 @@ def current(db: Connection, identity: str | None = None) -> dict | None:
 
 
 def expire(db: Connection, now: int):
-    db.execute("DELETE FROM distill_batches WHERE created<=? OR protocol<>?", (now - LIFETIME, VERSION))
+    db.execute(
+        "DELETE FROM distill_batches WHERE created<=? OR protocol NOT IN (?,?)",
+        (now - LIFETIME, *SUPPORTED),
+    )
     db.execute(
         """DELETE FROM local_config WHERE key=? AND NOT EXISTS (
            SELECT 1 FROM distill_batches WHERE id=json_extract(local_config.value,'$.batch')
@@ -60,14 +63,17 @@ def material_policy(db: Connection, batch: dict) -> int:
 
 
 def check_branch(db: Connection, batch: dict, group: dict) -> sampling.Snapshot:
-    if group["state"] == "stale" or batch["protocol"] != VERSION:
+    if group["state"] == "stale" or batch["protocol"] not in SUPPORTED:
         raise Problem("stale_version", 409)
+    manifest = json.loads(batch["skipped"])
     branch = sampling.load(
         db,
         group["anchor"],
         policy=material_policy(db, batch),
         language=batch["language"],
-        stored=json.loads(batch["skipped"])["material"] == "stored",
+        stored=manifest["material"] == "stored",
+        protocol=batch["protocol"],
+        namespace=manifest.get("namespace", ""),
     )
     if branch.stamp != group["stamp"] or branch.scope != group["scope_id"]:
         raise Problem("stale_version", 409)
@@ -199,7 +205,7 @@ def member(db: Connection, batch: dict, group_id: str) -> dict:
     )
 
 
-def usage(db: Connection, batch: dict) -> dict:
+def usage(db: Connection, batch: dict, group_id: str = "") -> dict:
     return one(
         db,
         """SELECT count(*) AS calls, coalesce(sum(a.input_tokens),0) AS input_tokens,
@@ -208,8 +214,8 @@ def usage(db: Connection, batch: dict) -> dict:
            coalesce(sum(c.stage='read'),0) AS reading,coalesce(sum(c.stage='context'),0) AS supplements,
            coalesce(sum(c.stage='draft'),0) AS synthesis
            FROM distill_charges c JOIN gateway_attempts a ON a.task_key=c.task_key
-           WHERE c.batch=? AND a.state<>'unsent'""",
-        (batch["id"],),
+           WHERE c.batch=? AND a.state<>'unsent' AND (?='' OR c.group_id=?)""",
+        (batch["id"], group_id, group_id),
         required=True,
     )
 
@@ -259,11 +265,12 @@ def summary(db: Connection, batch: dict) -> dict:
     )
     manifest = json.loads(batch["skipped"])
     items = []
+    previous = manifest.get("previous")
     for group in groups(db, batch):
         counts = one(
             db,
             """SELECT count(*) AS steps,coalesce(sum(stage='read'),0) AS scans
-                         FROM distill_cache WHERE stamp=?""",
+                         FROM distill_cache WHERE stamp=? AND stage<>'baseline'""",
             (group["stamp"],),
         )
         item = {
@@ -283,6 +290,15 @@ def summary(db: Connection, batch: dict) -> dict:
                 "reservation",
             )
         }
+        if previous and group["state"] != "stale":
+            saved = val(
+                db,
+                """SELECT json_extract(result,'$.totals') FROM distill_cache
+                          WHERE stamp=? AND request='baseline'""",
+                (group["stamp"],),
+            )
+            if saved:
+                item["previous_totals"] = json.loads(saved)
         position = group["position"]
         intact, excerpts, turns, context_only = manifest["coverage"][position - 1]
         item.update(
@@ -302,6 +318,16 @@ def summary(db: Connection, batch: dict) -> dict:
         "skipped": manifest["skipped"],
         "held": manifest["held"],
         "usage": usage(db, batch),
+        "previous_usage": usage(db, previous) if previous else None,
+        "repeatable": bool(
+            batch["state"] == "complete"
+            and not previous
+            and manifest["mode"] == "sample"
+            and len(items) == len(manifest["coverage"])
+            and all(
+                g["state"] in ("done", "held") and not g["totals"].get("unconfirmed") for g in items
+            )
+        ),
         "blocked_group": blocked_group(db, batch) if not batch["flight"] else None,
         "busy": bool(batch["flight"]),
     }
@@ -310,7 +336,9 @@ def summary(db: Connection, batch: dict) -> dict:
 def cached(db: Connection, stamp: str) -> dict[str, dict]:
     return {
         key: json.loads(item)
-        for key, item in db.execute("SELECT request,result FROM distill_cache WHERE stamp=?", (stamp,))
+        for key, item in db.execute(
+            "SELECT request,result FROM distill_cache WHERE stamp=? AND stage<>'baseline'", (stamp,)
+        )
     }
 
 
@@ -322,6 +350,7 @@ def book_for(db: Connection, batch: dict, group: dict, route: Route) -> tuple[sa
             route,
             batch["language"],
             include_restored=json.loads(batch["skipped"])["include_restored"],
+            protocol=batch["protocol"],
         )
     except GatewayError:
         raise Problem("stale_version", 409) from None
@@ -330,21 +359,60 @@ def book_for(db: Connection, batch: dict, group: dict, route: Route) -> tuple[sa
     return branch, book
 
 
+def _parts(book: Book) -> list[dict]:
+    return [
+        p.wire() | {"start": p.line.offset + p.start, "end": p.line.offset + p.end}
+        for p in book.parts.values()
+    ]
+
+
 def details(db: Connection, batch: dict, group: dict, route: Route) -> dict:
     branch, book = book_for(db, batch, group, route)
     result = advance(book, cached(db, group["stamp"]))
     info = {
         "id": group["id"],
-        "parts": [
-            p.wire() | {"start": p.line.offset + p.start, "end": p.line.offset + p.end}
-            for p in book.parts.values()
-        ],
+        "parts": _parts(book),
         "decisions": branch.decisions,
         "protected": [] if book.stored else list(branch.restored),
         "old": [],
         "report": None,
         "pages": [],
     }
+    info["usage"] = usage(db, batch, group["id"])
+    manifest = json.loads(batch["skipped"])
+    if earlier := manifest.get("previous"):
+        saved = val(
+            db,
+            "SELECT result FROM distill_cache WHERE stamp=? AND request='baseline'",
+            (group["stamp"],),
+        )
+        if not saved:
+            raise Problem("stale_version", 409)
+        baseline = json.loads(saved)
+        prior = baseline["report"]
+        for item in prior["items"]:
+            if item["via"] == "copy":
+                question, answer = branch.lines
+                item.update(
+                    title=question.text,
+                    question=question.text,
+                    claims=[
+                        {"kind": "answer", "text": answer.text, "basis": "assistant", "evidence": []}
+                    ],
+                )
+        old_book = Book(
+            branch.lines,
+            route,
+            batch["language"],
+            stored=book.stored,
+            legacy=earlier["protocol"] == LEGACY,
+        )
+        info["previous"] = {
+            "parts": _parts(old_book) if old_book.parts != book.parts else None,
+            "report": prior,
+            "review": baseline["review"],
+            "usage": usage(db, earlier, baseline["id"]),
+        }
     for page in book.pages:
         data = page.payload
         info["pages"].append(
@@ -398,7 +466,12 @@ def details(db: Connection, batch: dict, group: dict, route: Route) -> dict:
                     and not row["conditions"]
                     and not row["exceptions"]
                 ]
-        info["report"] = {"items": result.items, "changes": result.changes, "issues": result.issues}
+        info["report"] = {
+            "items": result.items,
+            "changes": result.changes,
+            "issues": result.issues,
+            "diagnostics": result.diagnostics,
+        }
     elif group["state"] == "held":
         info["report"] = {"items": [], "changes": [], "issues": ["duplicate"]}
     return info
@@ -480,7 +553,18 @@ def claim(db: Connection, batch: dict, route: Route, now: int) -> Pending | None
         _complete(db, batch)
         return None
     size = usage(db, batch)
-    work = digest(branch.stamp, step.key)
+    # A comparison gets new checkpoints but never bypasses an unresolved
+    # delivery for the same material and request.
+    stamp = branch.stamp
+    if json.loads(batch["skipped"]).get("namespace"):
+        stamp = sampling.load(
+            db,
+            branch.anchor,
+            policy=material_policy(db, batch),
+            language=batch["language"],
+            stored=book.stored,
+        ).stamp
+    work = digest(stamp, step.key)
     task = digest("reading", batch["id"], work)
     key = gateway_digest("generate", task)
     if blocked_group(db, batch):
@@ -566,6 +650,8 @@ def finish(db: Connection, pending: Pending, now: int, result: dict | None, code
             if code == "incomplete" and pending.request.stage == "read"
             else {"error": code or "invalid_output"}
         )
+    if not pending.request.legacy and result.get("error") == "incomplete":
+        result.setdefault("diagnosis", {"cause": "incomplete", "field": "response"})
     insert(
         db,
         "distill_cache",

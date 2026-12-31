@@ -180,7 +180,9 @@ def test_incomplete_page_never_treated_as_no_knowledge():
     assert advance(book, saved).key == second.key
     saved[second.key] = {"error": "incomplete"}
     issue = advance(book, saved)
-    assert issue.issues and not issue.items
+    assert issue.issues == ["incomplete"]
+    assert len(issue.items) == len(first.payload["core"])
+    assert all(item["status"] == "need" and item["issue"] == "unread_context" for item in issue.items)
 
 
 def test_overflow_splits_units_without_reusing_neighbor_as_new_intent():
@@ -368,7 +370,23 @@ def test_whole_long_answer_that_cannot_be_represented_is_held_without_shortening
     book = book_for((QUESTION, "Only compare the same month. " * 700))
     results = {p.key: validate(p, reading(p.payload)) for p in book.pages}
     report = advance(book, results)
-    assert isinstance(report, Report)
+    checks = 0
+    while isinstance(report, Request):
+        checks += 1
+        assert checks <= 8 and report.stage == "context"
+        # Even an attempt to dismiss every fragment cannot discard a qualification.
+        results[report.key] = validate(
+            report,
+            {
+                "segment": report.payload["segment"],
+                "overflow": False,
+                "selections": [
+                    {"ref": r, "relation": "different_scope", "quotes": []} for r in report.refs
+                ],
+            },
+        )
+        report = advance(book, results)
+    assert checks and isinstance(report, Report)
     assert report.issues == ["too_large"]
     assert report.items[0]["status"] == "need"
 

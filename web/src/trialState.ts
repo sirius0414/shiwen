@@ -20,6 +20,7 @@ export type Group = {
   turns: number;
   state: "queued" | "held" | "done" | "stale";
   totals: Record<string, number>;
+  previous_totals?: Record<string, number>;
   review: (typeof ratings)[number] | "";
   input_bound: number;
   reservation: number;
@@ -49,16 +50,19 @@ export type Batch = {
   reason: string;
   preview_id: string;
   retry_after?: number;
-  usage: {
-    calls: number;
-    input_tokens: number;
-    output_tokens: number;
-    cost_micros: number;
-    reading: number;
-    synthesis: number;
-    supplements: number;
-    uncertain: number;
-  };
+  usage: Usage;
+  previous_usage?: Usage | null;
+  repeatable?: boolean;
+};
+export type Usage = {
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  cost_micros: number;
+  reading: number;
+  synthesis: number;
+  supplements: number;
+  uncertain: number;
 };
 export type Home = { sources: TrialSource[]; batch: Batch | null };
 export type Excerpt = {
@@ -108,11 +112,22 @@ export type Detail = {
     pinned: number;
     eligible: number;
   }[];
-  report: {
-    items: Decision[];
-    changes: { effect: string; source: string[]; target: string[] }[];
-    issues: string[];
-  } | null;
+  usage: Usage;
+  previous?: { report: Report; review: Group["review"]; usage: Usage; parts: Excerpt[] | null };
+  report: Report | null;
+};
+export type Report = {
+  items: Decision[];
+  changes: { effect: string; source: string[]; target: string[] }[];
+  issues: string[];
+  diagnostics?: {
+    stage: "read" | "context" | "draft";
+    packet: string;
+    units?: string[];
+    cause: string;
+    outcome: "local" | "held" | "retried" | "recovered" | "split";
+    field: string;
+  }[];
 };
 export const endpoint = "/distillation";
 export function pendingWindow(batch: Batch) {

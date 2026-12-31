@@ -1,8 +1,54 @@
 import { useState, type FormEvent } from "react";
 import { api, useAction, useData } from "./api";
 import { useLocale } from "./i18n";
-import { endpoint, ratings, type Batch, type Decision, type Detail, type Group } from "./trialState";
+import {
+  endpoint,
+  ratings,
+  type Batch,
+  type Decision,
+  type Detail,
+  type Group,
+  type Usage,
+  type Report,
+} from "./trialState";
 import { Alert, Dialog, Result } from "./ui";
+
+function UsageLine({ usage, before = false }: { usage: Usage; before?: boolean }) {
+  const { t } = useLocale();
+  return (
+    <small>
+      {t(before ? "trialBefore" : "trialNow")} ·{" "}
+      {t("trialGroupUsage", {
+        calls: usage.calls,
+        input: usage.input_tokens,
+        output: usage.output_tokens,
+        total: usage.input_tokens + usage.output_tokens,
+      })}
+    </small>
+  );
+}
+
+function Diagnostics({ report }: { report: Report }) {
+  const { t, label } = useLocale();
+  const notes = report.diagnostics;
+  if (!notes?.length) return null;
+  return (
+    <details className="trial-fold" open={notes.some((entry) => entry.outcome === "held")}>
+      <summary>{t("trialDiagnostics", { count: notes.length })}</summary>
+      {notes.map((entry, index) => (
+        <div className="trial-entry stack tight" key={index}>
+          <b>
+            {t(`trialStep_${entry.stage}`)} · {t(`trialAction_${entry.outcome}`)}
+          </b>
+          <p>{label(entry.cause)}</p>
+          <small>
+            <bdi>{[entry.packet, ...(entry.units ?? []), entry.field].filter(Boolean).join(" · ")}</bdi>
+          </small>
+        </div>
+      ))}
+    </details>
+  );
+}
 
 function DecisionView({ item, detail }: { item: Decision; detail: Detail }) {
   const { t, label } = useLocale();
@@ -94,6 +140,33 @@ export function TrialDetail({
       <Result resource={page}>
         {(detail) => (
           <>
+            {detail.previous && (
+              <>
+                <UsageLine usage={detail.previous.usage} before />
+                <details className="trial-fold">
+                  <summary>
+                    {t("trialBefore")} · {t("trialRoute_draft")}{" "}
+                    {n(detail.previous.report.items.filter((item) => item.status === "draft").length)}
+                  </summary>
+                  {detail.previous.review && <small>{t(`trialRate_${detail.previous.review}`)}</small>}
+                  {!!detail.previous.report.issues.length && (
+                    <small>
+                      {Array.from(new Set(detail.previous.report.issues))
+                        .map((issue) => label(issue))
+                        .join(" · ")}
+                    </small>
+                  )}
+                  {detail.previous.report.items.map((item, i) => (
+                    <DecisionView
+                      key={i}
+                      item={item}
+                      detail={{ ...detail, parts: detail.previous?.parts ?? detail.parts }}
+                    />
+                  ))}
+                </details>
+              </>
+            )}
+            {detail.usage && <UsageLine usage={detail.usage} />}
             {detail.decisions.some((reason) => reason !== "intact") && (
               <details className="trial-fold">
                 <summary>
@@ -190,9 +263,13 @@ export function TrialDetail({
                 <h3>{t("trialNew")}</h3>
                 {detail.report.issues.length > 0 && (
                   <p className="notice warn">
-                    {t("trialIssue")} {detail.report.issues.map((issue) => label(issue)).join(" · ")}
+                    {t("trialIssue")}{" "}
+                    {Array.from(new Set(detail.report.issues))
+                      .map((issue) => label(issue))
+                      .join(" · ")}
                   </p>
                 )}
+                <Diagnostics report={detail.report} />
                 {detail.report.items.map((item, i) => (
                   <DecisionView key={i} item={item} detail={detail} />
                 ))}

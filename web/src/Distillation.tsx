@@ -147,6 +147,33 @@ function Picker({
   );
 }
 
+function Comparison({ batch }: { batch: Batch }) {
+  const { t } = useLocale();
+  if (!batch.previous_usage || batch.groups.some((g) => !g.previous_totals)) return null;
+  const totals = (prior: boolean) => {
+    const counts = batch.groups.map((g) => (prior ? g.previous_totals : g.totals)?.draft ?? 0);
+    const usage = prior ? batch.previous_usage! : batch.usage;
+    return t("trialCompareLine", {
+      groups: counts.filter(Boolean).length,
+      draft: counts.reduce((a, b) => a + b, 0),
+      tokens: usage.input_tokens + usage.output_tokens,
+    });
+  };
+  return (
+    <div className="trial-comparison stack tight">
+      <b>{t("trialRepeatReady", { count: batch.groups.length })}</b>
+      <p>
+        {t("trialBefore")} · {totals(true)}
+      </p>
+      {batch.state !== "preview" && (
+        <p>
+          {t("trialNow")} · {totals(false)}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function Stats({ batch, route }: { batch: Batch; route: Recipient }) {
   const { t, locale, n, label } = useLocale();
   const total = amounts(batch);
@@ -194,6 +221,7 @@ function Stats({ batch, route }: { batch: Batch; route: Recipient }) {
           ))}
         </dl>
         {batch.mode === "sample" && total.size < batch.requested && <small>{t("trialIncomplete")}</small>}
+        <Comparison batch={batch} />
         {batch.state !== "preview" && (
           <div role="status" className="stack tight">
             <progress
@@ -408,7 +436,7 @@ function Trial({
   const [stopping, stop] = useState(false);
   const [flight, working] = useState(false);
   const [failure, fail] = useState<ApiError>();
-  const [open, show] = useState<"confirm" | "remove" | "skip" | Group>();
+  const [open, show] = useState<"confirm" | "remove" | "skip" | "repeat" | Group>();
   const [checks, approve] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [view, browse] = useState<number>();
   const shown = view ?? batch.window.index;
@@ -510,6 +538,16 @@ function Trial({
     event.preventDefault();
     const forget = new FormData(event.currentTarget).has("forget");
     void run(() => api(endpoint + "/discard", { batch: batch.id, forget }), refresh);
+  }
+  function repeat() {
+    void run(
+      () => requestInference<Batch>(endpoint + "/repeat", { batch: batch.id, preview_id: batch.preview_id }),
+      (value) => {
+        show(undefined);
+        fail(undefined);
+        settle(value);
+      },
+    );
   }
   function skip() {
     if (!blocked) return;
@@ -613,6 +651,18 @@ function Trial({
             {t(batch.state === "preview" ? "trialRun" : "trialContinue")}
           </button>
         )}
+        {route.ready && batch.repeatable && (
+          <button
+            type="button"
+            className="primary"
+            aria-haspopup="dialog"
+            disabled={busy || active}
+            onClick={() => show("repeat")}
+          >
+            <RefreshCw size={17} aria-hidden="true" />
+            {t("trialRepeat")}
+          </button>
+        )}
         {!runner && (
           <button type="button" className="text" disabled={busy || flight} onClick={refresh}>
             <RefreshCw size={16} aria-hidden="true" />
@@ -656,6 +706,16 @@ function Trial({
                   <small>
                     {g.label} · {t("trialCount", { count: g.messages, pages: g.pages })}
                   </small>
+                  {g.previous_totals &&
+                    (g.state === "done" || g.state === "held") &&
+                    !g.totals.unconfirmed && (
+                      <small>
+                        {t("trialCompareDrafts", {
+                          previous: g.previous_totals.draft ?? 0,
+                          current: g.totals.draft ?? 0,
+                        })}
+                      </small>
+                    )}
                   {(g.excerpts > 0 || g.turns > g.intact) && (
                     <small>
                       {t(batch.material === "stored" ? "trialStoredIncluded" : "trialIncluded", {
@@ -695,6 +755,23 @@ function Trial({
         </div>
       )}
       {open === "confirm" && <RunDialog {...{ batch, route, models, busy, error, close }} submit={confirm} />}
+      {open === "repeat" && (
+        <Dialog title={t("trialRepeat")} close={close}>
+          <div className="stack">
+            <p>{t("trialRepeatWhat", { count: batch.groups.length })}</p>
+            <p>{t("trialRepeatLocal")}</p>
+            <Alert error={error} />
+            <div className="buttons end">
+              <button type="button" className="quiet" data-initial disabled={busy} onClick={close}>
+                {t("cancel")}
+              </button>
+              <button type="button" className="primary" disabled={busy} onClick={repeat}>
+                {t("trialRepeatPrepare")}
+              </button>
+            </div>
+          </div>
+        </Dialog>
+      )}
       {open === "skip" && blocked && (
         <Dialog title={t("trialSkipGroup", { index: blocked.position })} close={close}>
           <div className="stack">

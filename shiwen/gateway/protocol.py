@@ -294,6 +294,29 @@ def _match_model(route: Route, reported: object) -> ModelMatch:
     raise GatewayError("invalid_output")
 
 
+def _response_field(validator: Draft202012Validator, path) -> str:
+    # Only schema-defined field names and bounded, one-based positions. Never
+    # include unexpected keys, a validation message, or any provider value.
+    schema = validator.schema
+    declared = {
+        name
+        for item in (schema, *schema.get("$defs", {}).values())
+        if isinstance(item, dict)
+        for name in item.get("properties", {})
+    }
+    result = []
+    for step in path:
+        if type(step) is int and 0 <= step < 999:
+            result.append(str(step + 1))
+        elif isinstance(step, str) and step in declared and re.fullmatch("[a-z_]{1,32}", step):
+            result.append(step)
+        else:
+            break
+        if len(result) >= 6:
+            break
+    return ".".join(result)
+
+
 def send(
     route: Route,
     query: Query,
@@ -355,8 +378,10 @@ def send(
         result = decode(value)
         encode(result)  # Reject invalid Unicode escape pairs before any downstream storage.
         receipt.check.failure = "connection_schema"
-        if not query.validator.is_valid(result):
-            raise GatewayError("invalid_output")
+        if issue := next(query.validator.iter_errors(result), None):
+            error = GatewayError("invalid_output")
+            error.response_field = _response_field(query.validator, issue.absolute_path)
+            raise error
         return result
     except Unresolvable:
         raise GatewayError("invalid_config") from None

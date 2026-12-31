@@ -303,8 +303,13 @@ def test_branch_is_held_after_an_unverifiable_claim(trial):
     batch = sample(trial)
     action = begin(trial, batch)
     first = post(trial, "/next", action)
-    end = post(trial, "/next", action | {"cursor": first["cursor"]})
+    retry = post(trial, "/next", action | {"cursor": first["cursor"]})
+    assert retry["groups"][0]["state"] == "queued"
+    end = post(trial, "/next", action | {"cursor": retry["cursor"]})
     assert end["groups"][0]["state"] == "held"
+    assert end["usage"]["synthesis"] == 2
+    assert trial.flow.calls[-1][1]["retry"]["cause"] == "missing_quote"
+    assert "unrelated" not in json.dumps(trial.flow.calls[-1])
     details = post(trial, "/group", member(batch))
     assert details["report"]["issues"] == ["unsupported_claim"]
     assert "unrelated" not in json.dumps(details)
@@ -483,3 +488,24 @@ def test_full_preview_balances_distinct_threads_and_keeps_unmapped_material(tria
     assert len(flow.calls) == 40 and all(p["language"] == "zh-CN" for _, p in flow.calls)
     assert all(g["totals"] == {"record": 1} for g in batch["groups"])
     assert library(flow) == before
+
+
+def test_retry_schema_and_budget_use_only_a_validated_field_path(trial):
+    def respond(_, packet):
+        result = reading(packet, "record")
+        if not packet.get("retry"):
+            result["items"][0]["route"] = "provider-content"
+        return reply(result)
+
+    trial.flow.respond = respond
+    batch = sample(trial)
+    action = begin(trial, batch, max_calls=1)
+    first = post(trial, "/next", action)
+    limit = post(trial, "/next", action | {"cursor": first["cursor"]})
+    assert limit["reason"] == "trial_limit" and limit["usage"]["calls"] == 1
+    done = post(trial, "/next", begin(trial, limit))
+    assert done["state"] == "complete" and done["usage"]["calls"] == 2
+    detail = post(trial, "/group", member(done))
+    assert detail["report"]["diagnostics"][0]["outcome"] == "recovered"
+    assert trial.flow.calls[-1][1]["retry"] == {"cause": "connection_schema", "field": "items.1.route"}
+    assert "provider-content" not in json.dumps(detail)
