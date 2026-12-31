@@ -157,6 +157,20 @@ export const distillation = {
   trialRecoverSave: ["保存并保留试跑", "Save and reconnect"],
   trialBlocked: ["第 {index} 组的用量待核实", "Usage unconfirmed for group {index}"],
   trialUnconfirmed: ["用量待核实", "Usage unconfirmed"],
+  trialTimeoutWhen: [
+    "第 {index} 组 · {stage} · 北京时间 {when} 发起，{seconds} 秒后超时",
+    "Group {index} · {stage} · Started {when} (Beijing time), timed out after {seconds} s",
+  ],
+  trialTimeoutHelp: [
+    "请先查看服务商记录。确认失败后可补发这一个请求一次，保留其余进度。两次请求都占用原额度，可能重复计费。也可以跳过整组。",
+    "Check your provider’s records. If the request failed, you can resend it once and keep the other results. Both attempts count against the existing limits and may incur charges. You can also skip the group.",
+  ],
+  trialRetryReview: ["核对超时请求", "Review timed-out request"],
+  trialRetryConsent: [
+    "我已核对服务商记录，确认该请求失败，同意在原额度内补发一次。",
+    "I verified the failed request with the provider and approve one resend within the existing limits.",
+  ],
+  trialRetryStart: ["补发一次并继续", "Resend once and resume"],
   trialBlockedHelp: [
     "服务商可能已收到请求。为避免重复计费，试跑已暂停。可以跳过这一组，保留已有结果。",
     "The provider may have received the request. The trial paused to prevent a second charge. You can skip this group and keep the existing results.",

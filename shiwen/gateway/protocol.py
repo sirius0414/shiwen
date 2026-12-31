@@ -27,6 +27,7 @@ class Query:
     data: bytes = field(repr=False)
     validator: Draft202012Validator | None = field(default=None, repr=False)
     count: int = 0
+    trial: bool = False
 
 
 ModelMatch = Literal["exact", "version", "unprefixed", "unreported"]
@@ -124,7 +125,13 @@ def _schema(schema: dict) -> Draft202012Validator:
 
 
 def generation(
-    route: Route, instructions: str, payload: dict, schema: dict, *, stored_exchange: bool = False
+    route: Route,
+    instructions: str,
+    payload: dict,
+    schema: dict,
+    *,
+    stored_exchange: bool = False,
+    trial: bool = False,
 ) -> Query:
     if not isinstance(instructions, str) or not instructions.strip() or not isinstance(payload, dict):
         raise GatewayError("invalid_config")
@@ -150,7 +157,7 @@ def generation(
         }
         if effort:
             data["reasoning_effort"] = effort
-        return Query("/chat/completions", _validate_query(route, data), validator)
+        return Query("/chat/completions", _validate_query(route, data), validator, trial=trial)
     data = {
         "model": route.model,
         "instructions": instructions,
@@ -165,7 +172,7 @@ def generation(
         data["max_output_tokens"] = route.max_output_tokens
     if effort:
         data["reasoning"] = {"effort": effort}
-    return Query("/responses", _validate_query(route, data), validator)
+    return Query("/responses", _validate_query(route, data), validator, trial=trial)
 
 
 def embeddings(route: Route, texts: list[str], *, query: bool = False) -> Query:
@@ -347,6 +354,7 @@ def send(
             bearer=bearer,
             payload=query.data,
             stream=streaming,
+            trial=query.trial,
         ) as response:
             if response.status_code != 200:
                 receipt.refused_before_inference = response.status_code in (

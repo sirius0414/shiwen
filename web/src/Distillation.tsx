@@ -282,6 +282,31 @@ function Stats({ batch, route }: { batch: Batch; route: Recipient }) {
   );
 }
 
+function TimeoutNotice({ retry }: { retry: NonNullable<Batch["timeout_retry"]> }) {
+  const { t, locale } = useLocale();
+  const when = new Intl.DateTimeFormat(locale, {
+    dateStyle: "short",
+    timeStyle: "medium",
+    timeZone: "Asia/Shanghai",
+    hourCycle: "h23",
+  }).format(retry.started_at * 1000);
+  return (
+    <div className="stack tight">
+      <strong>
+        {t("trialTimeoutWhen", {
+          index: retry.position,
+          stage: t(`trialStep_${retry.stage}`),
+          when,
+          seconds: new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(
+            retry.elapsed_ms / 1000,
+          ),
+        })}
+      </strong>
+      <p>{t("trialTimeoutHelp")}</p>
+    </div>
+  );
+}
+
 function RunDialog({
   batch,
   models,
@@ -295,7 +320,7 @@ function RunDialog({
   models: Models;
   route: Recipient;
   close: () => void;
-  submit: (calls: number, cost: number) => void;
+  submit: (calls: number, cost: number, confirmation?: string) => void;
   busy: boolean;
   error?: ApiError;
 }) {
@@ -303,16 +328,22 @@ function RunDialog({
   const pending = pendingWindow(batch);
   const total = amounts({ ...batch, groups: pending });
   const preview = batch.state === "preview";
+  const retry = batch.timeout_retry;
   const defaults = batch.max_calls || Math.min(models.config.daily_calls, Math.max(total.pages * 3, 3));
   const cost = batch.max_cost || Math.min(models.config.daily_cost_micros, Math.max(1, total.cost * 3));
   return (
-    <Dialog title={t(preview ? "trialRun" : "trialContinue")} close={close}>
+    <Dialog title={t(retry ? "trialRetryReview" : preview ? "trialRun" : "trialContinue")} close={close}>
       <form
         className="stack"
         onSubmit={(event) => {
           event.preventDefault();
           const fields = new FormData(event.currentTarget);
-          submit(Number(fields.get("calls")), Math.round(Number(fields.get("cost") || 0) * 1e6));
+          if (retry && !fields.has("failed")) return;
+          submit(
+            Number(fields.get("calls")),
+            Math.round(Number(fields.get("cost") || 0) * 1e6),
+            retry?.confirmation,
+          );
         }}
       >
         <section className="trial-card stack tight">
@@ -367,6 +398,7 @@ function RunDialog({
           <input
             name="calls"
             type="number"
+            readOnly={!!retry}
             required
             defaultValue={defaults > batch.usage.calls ? defaults : undefined}
             min={batch.usage.calls + 1}
@@ -379,6 +411,7 @@ function RunDialog({
             <input
               name="cost"
               type="number"
+              readOnly={!!retry}
               required
               defaultValue={cost > batch.usage.cost_micros ? cost / 1e6 : undefined}
               min={(batch.usage.cost_micros + 1) / 1e6}
@@ -398,6 +431,15 @@ function RunDialog({
           </small>
         )}
         {!!batch.usage.uncertain && <small>{t("trialUnknownCount", { count: batch.usage.uncertain })}</small>}
+        {retry && (
+          <section className="trial-card stack tight">
+            <TimeoutNotice retry={retry} />
+            <label className="check">
+              <input type="checkbox" name="failed" required />
+              {t("trialRetryConsent")}
+            </label>
+          </section>
+        )}
         {batch.material !== "stored" && <small>{t("trialScope")}</small>}
         <label className="check">
           <input type="checkbox" required />
@@ -409,7 +451,9 @@ function RunDialog({
             {t("cancel")}
           </button>
           <button className="primary" type="submit" disabled={busy}>
-            {t(preview ? "trialStart" : "trialResumeCount", { count: total.size })}
+            {t(retry ? "trialRetryStart" : preview ? "trialStart" : "trialResumeCount", {
+              count: total.size,
+            })}
           </button>
         </div>
       </form>
@@ -512,7 +556,7 @@ function Trial({
       window.clearTimeout(timer);
     };
   }, [batch.id, batch.cursor, batch.state, batch.retry_after, runner, stopping]);
-  function confirm(calls: number, cost: number) {
+  function confirm(calls: number, cost: number, confirmation?: string) {
     void run(
       () =>
         api<{ batch: Batch; run: string }>(endpoint + "/start", {
@@ -525,6 +569,7 @@ function Trial({
             .map(([key]) => key),
           max_calls: calls,
           max_cost_micros: cost,
+          ...(confirmation ? { confirmed_timeout: confirmation } : {}),
         }),
       (started) => {
         show(undefined);
@@ -595,12 +640,16 @@ function Trial({
         </strong>
       )}
       {active && <small>{t("trialStopHint")}</small>}
-      {(!route.ready || blocked) && (
+      {(!route.ready || (blocked && !active)) && (
         <div className="trial-card stack tight">
           {blocked && (
             <>
               <h3>{t("trialBlocked", { index: blocked.position })}</h3>
-              <p>{t("trialBlockedHelp")}</p>
+              {batch.timeout_retry ? (
+                <TimeoutNotice retry={batch.timeout_retry} />
+              ) : (
+                <p>{t("trialBlockedHelp")}</p>
+              )}
             </>
           )}
           {!route.ready && (
@@ -613,9 +662,20 @@ function Trial({
           )}
           {route.ready && blocked && batch.state === "paused" && (
             <div className="buttons">
+              {batch.timeout_retry && current && (
+                <button
+                  type="button"
+                  className="primary"
+                  aria-haspopup="dialog"
+                  disabled={busy || active || !ready}
+                  onClick={() => show("confirm")}
+                >
+                  {t("trialRetryReview")}
+                </button>
+              )}
               <button
                 type="button"
-                className="primary"
+                className={batch.timeout_retry ? "quiet" : "primary"}
                 aria-haspopup="dialog"
                 disabled={busy || active}
                 onClick={() => show("skip")}
@@ -626,7 +686,7 @@ function Trial({
           )}
         </div>
       )}
-      {route.ready && !blocked && !active && !ready && (
+      {route.ready && (!blocked || batch.timeout_retry) && !active && !ready && (
         <p role="status" className="notice">
           <ShieldCheck size={18} aria-hidden="true" />
           {t("trialProtected", { count: outstanding })}

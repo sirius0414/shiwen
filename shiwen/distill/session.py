@@ -10,9 +10,8 @@ from sqlite3 import Connection
 
 from ..db import Problem, digest, encode, get, insert, one, rows, uid, update, val
 from ..gateway import GatewayError, Route
-from ..gateway.config import digest as gateway_digest
 from ..tasks import policy_version
-from . import sampling
+from . import delivery, sampling
 from .contract import LEGACY, SUPPORTED, VERSION
 from .engine import Report, advance
 from .packets import Book, Request
@@ -121,9 +120,12 @@ def _window(manifest: dict, position: int) -> dict:
     }
 
 
-def approve_window(batch: dict, window: dict) -> str:
+def approve_window(batch: dict, window: dict, retry_task: str = "") -> str:
     manifest = json.loads(batch["skipped"])
     manifest["approved_end"] = window["last"]
+    manifest.pop("retry_task", None)
+    if retry_task:
+        manifest["retry_task"] = retry_task
     return encode(manifest)
 
 
@@ -222,16 +224,8 @@ def usage(db: Connection, batch: dict, group_id: str = "") -> dict:
 
 def blocked_group(db: Connection, batch: dict) -> str | None:
     """An unresolved receipt remains billable even after its group has been set aside."""
-    return val(
-        db,
-        """SELECT g.id FROM distill_groups g WHERE g.batch=? AND g.state='queued'
-           AND (json_extract(g.totals,'$.prior_unconfirmed')=1 OR EXISTS (
-             SELECT 1 FROM distill_charges c JOIN gateway_attempts a ON a.task_key=c.task_key
-             WHERE c.batch=g.batch AND c.group_id=g.id AND a.state<>'unsent'
-             AND (a.metered=0 OR a.state IN ('reserved','uncertain'))))
-           ORDER BY g.position LIMIT 1""",
-        (batch["id"],),
-    )
+    receipt = delivery.unresolved(db, batch)
+    return receipt["group_id"] if receipt else None
 
 
 def skip_unconfirmed(db: Connection, batch: dict, identity: str):
@@ -310,6 +304,7 @@ def summary(db: Connection, batch: dict) -> dict:
         )
         items.append(item | counts | {"totals": json.loads(group["totals"])})
     first_pending = next((item["position"] for item in items if item["state"] == "queued"), None)
+    billed = usage(db, batch)
     return {key: batch[key] for key in public} | {
         "groups": items,
         "mode": manifest["mode"],
@@ -317,10 +312,11 @@ def summary(db: Connection, batch: dict) -> dict:
         "window": _window(manifest, first_pending or manifest["endpoints"][-1]),
         "skipped": manifest["skipped"],
         "held": manifest["held"],
-        "usage": usage(db, batch),
+        "usage": billed,
         "previous_usage": usage(db, previous) if previous else None,
         "repeatable": bool(
             batch["state"] == "complete"
+            and not billed["uncertain"]
             and not previous
             and manifest["mode"] == "sample"
             and len(items) == len(manifest["coverage"])
@@ -565,12 +561,19 @@ def claim(db: Connection, batch: dict, route: Route, now: int) -> Pending | None
             stored=book.stored,
         ).stamp
     work = digest(stamp, step.key)
-    task = digest("reading", batch["id"], work)
-    key = gateway_digest("generate", task)
-    if blocked_group(db, batch):
-        stop(db, batch, "unknown_usage")
-        return None
-    if val(
+    task, key = delivery.identity(batch, work)
+    if receipt := delivery.unresolved(db, batch):
+        if (
+            receipt["group_id"] != group["id"]
+            or receipt["work"] != work
+            or receipt["task_key"] != key
+            or json.loads(batch["skipped"]).get("retry_task") != key
+            or not delivery.can_retry(db, batch, receipt)
+        ):
+            stop(db, batch, "unknown_usage")
+            return None
+        task, key = delivery.identity(batch, work, retry=True)
+    elif val(
         db,
         """SELECT 1 FROM distill_charges c
          JOIN gateway_attempts a ON a.task_key=c.task_key WHERE c.work=? AND a.state<>'unsent'

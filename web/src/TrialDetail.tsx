@@ -24,6 +24,7 @@ function UsageLine({ usage, before = false }: { usage: Usage; before?: boolean }
         output: usage.output_tokens,
         total: usage.input_tokens + usage.output_tokens,
       })}
+      {!!usage.uncertain && <> · {t("trialUnknownCount", { count: usage.uncertain })}</>}
     </small>
   );
 }

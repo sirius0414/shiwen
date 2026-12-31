@@ -84,6 +84,7 @@ def request(
     data: dict | None = None,
     payload: bytes | None = None,
     stream: bool = False,
+    trial: bool = False,
 ) -> Iterator[httpx.Response]:
     headers = {
         "Accept": "text/event-stream" if stream else "application/json",
@@ -100,7 +101,9 @@ def request(
                 transport=transport,
                 follow_redirects=False,
                 trust_env=False,
-                timeout=httpx.Timeout(30.0, connect=6.0),
+                # A non-streaming extraction can take longer to produce its first byte.
+                # Keep the read window below the NAS proxy's idle limit.
+                timeout=httpx.Timeout(30.0, connect=6.0, read=70.0 if trial else 30.0),
             ) as client,
             client.stream(method, url, headers=headers, data=data, content=payload) as response,
         ):

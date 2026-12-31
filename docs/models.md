@@ -146,6 +146,8 @@ If a session key expires while the trial is still valid and the connection and m
 
 If usage is unconfirmed, check your provider's bill. You can confirm a skip for that group, then choose **Review and resume** for the remaining groups. Skipped groups are never resent in this trial. The original attempts and reserved budget remain on record. Token totals include only confirmed usage.
 
+If **Review timed-out request** appears, check the timestamp and stage against your provider’s records. When the provider confirms failure, choose **Resend once and resume** to retry only that step. Both attempts count against the existing limits and may incur charges. The original usage remains unconfirmed. A second timeout cannot be retried.
+
 Removing a trial also clears extraction checkpoints by default. You can retain valid checkpoints for reuse with the same material and configuration. Running again after clearing them may incur new charges.
 
 ## Check a request before sending

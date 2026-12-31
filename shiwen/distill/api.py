@@ -14,7 +14,7 @@ from ..contracts import Input, Locale
 from ..db import Problem, digest, uid, update
 from ..gateway import GatewayError, connections
 from ..model_api import ExpectedRevision, PreviewID, _problem, _service, seal_preview
-from . import reconnect, repeat, sampling, session
+from . import delivery, reconnect, repeat, sampling, session
 from .validation import checkpoint
 
 router = APIRouter(prefix="/distillation")
@@ -54,6 +54,7 @@ class Skip(Group):
 
 class Resume(Batch):
     preview_id: PreviewID
+    confirmed_timeout: PreviewID | None = None
     max_calls: int = Field(ge=1, le=100000)
     max_cost_micros: int = Field(ge=0, le=100_000_000_000)
     approvals: list[PreviewID] = Field(default_factory=list, max_length=session.MAX_APPROVALS)
@@ -96,6 +97,28 @@ def _view(request, db, batch):
         data["window"],
         [(g["id"], g["state"], g["protected"], g["review"]) for g in data["groups"]],
     )
+    if (
+        data["blocked_group"]
+        and batch["state"] == "paused"
+        and data["usage"]["calls"] < batch["max_calls"]
+        and (receipt := delivery.unresolved(db, batch))
+        and delivery.can_retry(db, batch, receipt)
+    ):
+        data["timeout_retry"] = {
+            "position": receipt["position"],
+            "stage": receipt["stage"],
+            "started_at": receipt["started_at"],
+            "elapsed_ms": receipt["elapsed_ms"],
+            "confirmation": _seal(
+                request,
+                batch,
+                "timeout",
+                data["preview_id"],
+                receipt,
+                batch["max_calls"],
+                batch["max_cost"],
+            ),
+        }
     return data
 
 
@@ -223,7 +246,15 @@ def start(request: Request, data: Resume):
             raise Problem("restored_protected", 403)
         if not queued:
             raise Problem("stale_version", 409)
-        if view["blocked_group"]:
+        retry_task = ""
+        if data.confirmed_timeout is not None:
+            option = view.get("timeout_retry")
+            if not option or not hmac.compare_digest(data.confirmed_timeout, option["confirmation"]):
+                raise Problem("stale_preview", 409)
+            if data.max_calls != batch["max_calls"] or data.max_cost_micros != batch["max_cost"]:
+                raise Problem("trial_limit", 409)
+            retry_task = delivery.unresolved(db, batch)["task_key"]
+        elif view["blocked_group"]:
             raise Problem("unknown_usage", 409)
         run = uid()
         update(
@@ -232,7 +263,7 @@ def start(request: Request, data: Resume):
             batch["id"],
             state="active",
             owner=_owner(request, run),
-            skipped=session.approve_window(batch, view["window"]),
+            skipped=session.approve_window(batch, view["window"], retry_task),
             cursor=batch["cursor"] + 1,
             max_calls=data.max_calls,
             max_cost=data.max_cost_micros,
@@ -273,6 +304,7 @@ def step(request: Request, data: Next):
         response = env.gateway.generate(
             task_id=pending.task,
             **pending.request.arguments(),
+            trial=True,
             expected_revision=pending.policy,
             authorize=authorized,
             background=False,

@@ -150,5 +150,86 @@ for (const locale of ["zh-CN", "en"]) {
       await page.keyboard.press("Escape");
       await expect(page.getByRole("dialog")).toHaveCount(0);
     });
+    test("requires provider confirmation and preserves limits for one timeout retry", async ({
+      page,
+      library,
+    }) => {
+      const { batch, group, usage } = sample(library);
+      Object.assign(batch, {
+        state: "paused",
+        max_calls: 12,
+        max_cost: 0,
+        repeatable: false,
+        reason: "unknown_usage",
+        blocked_group: group.id,
+        timeout_retry: {
+          position: 1,
+          stage: "draft",
+          started_at: 1700000000,
+          elapsed_ms: 30014,
+          confirmation: "proof",
+        },
+      });
+      group.state = "queued";
+      group.totals = {};
+      usage.uncertain = 1;
+      const starts = [];
+      library.handlers.set("/distillation/start", (route) => {
+        starts.push(route.request().postDataJSON());
+        return route.fulfill({
+          json: { batch: { ...batch, state: "active", timeout_retry: null, cursor: 3 }, run: "run" },
+        });
+      });
+      library.handlers.set("/distillation/next", (route) =>
+        route.fulfill({
+          json: {
+            ...batch,
+            state: "complete",
+            reason: "",
+            blocked_group: null,
+            timeout_retry: null,
+            usage: { ...usage, calls: 3 },
+            groups: [{ ...group, state: "done", totals: { draft: 1 } }],
+          },
+        }),
+      );
+      await openPage(page, "/#settings/distillation");
+      const review = page.getByRole("button", { name: zh ? "核对超时请求" : "Review timed-out request" });
+      await review.press("Enter");
+      const dialog = page.getByRole("dialog");
+      await expect(dialog).toContainText(zh ? "可能重复计费" : "may incur charges");
+      await expect(dialog.getByRole("spinbutton")).toHaveValue("12");
+      await expect(dialog.getByRole("spinbutton")).toHaveAttribute("readonly", "");
+      await dialog.getByRole("checkbox").last().check();
+      const submit = dialog.getByRole("button", { name: zh ? "补发一次并继续" : "Resend once and resume" });
+      await submit.press("Enter");
+      await expect(dialog).toBeVisible();
+      expect(starts).toHaveLength(0);
+      await dialog.getByRole("checkbox").first().press("Space");
+      const audit = await new AxeBuilder({ page })
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+        .analyze();
+      expect(audit.violations.map((v) => v.id)).toEqual([]);
+      await checkPage(page);
+      await submit.press("Enter");
+      await expect(dialog).toHaveCount(0);
+      await expect(page.getByText(zh ? "本次试跑已结束" : "Trial finished", { exact: true })).toBeVisible();
+      expect(starts).toEqual([
+        {
+          batch: "first",
+          preview_id: "original",
+          material: "stored",
+          restored_turns: 0,
+          approvals: [],
+          max_calls: 12,
+          max_cost_micros: 0,
+          confirmed_timeout: "proof",
+        },
+      ]);
+      await expect(review).toHaveCount(0);
+      await expect(page.locator(".trial-summary")).toContainText(
+        zh ? "有 1 次调用的用量待核实" : "Calls with unconfirmed usage",
+      );
+    });
   });
 }

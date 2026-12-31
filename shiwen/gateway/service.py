@@ -584,11 +584,12 @@ class Gateway:
         expected_revision: int | None = None,
         response_check: protocol.ResponseCheck | None = None,
         stored_exchange: bool = False,
+        trial: bool = False,
     ) -> dict:
         if operation not in ("generate", "verify"):
             raise GatewayError("invalid_config")
         # Only a foreground extraction with a pinned recipient can supply saved exchanges.
-        if stored_exchange and (
+        if (stored_exchange or trial) and (
             background or operation != "generate" or expected_revision is None or response_check
         ):
             raise GatewayError("invalid_config")
@@ -599,7 +600,7 @@ class Gateway:
             background=background,
             expected_revision=expected_revision,
             build=lambda route: protocol.generation(
-                route, instructions, payload, schema, stored_exchange=stored_exchange
+                route, instructions, payload, schema, stored_exchange=stored_exchange, trial=trial
             ),
             response_check=response_check,
         )

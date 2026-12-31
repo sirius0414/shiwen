@@ -45,6 +45,13 @@ export type Batch = {
   lease_until: number;
   busy: boolean;
   blocked_group: string | null;
+  timeout_retry?: {
+    position: number;
+    stage: "read" | "context" | "draft";
+    started_at: number;
+    elapsed_ms: number;
+    confirmation: string;
+  };
   state: "preview" | "active" | "paused" | "complete";
   groups: Group[];
   reason: string;
