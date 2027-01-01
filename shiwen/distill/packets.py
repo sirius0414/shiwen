@@ -11,7 +11,10 @@ from ..gateway import GatewayError, RequestTooLarge, Route, protocol
 from ..gateway.config import encode
 from ..privacy import contains_mask, safe_for_model
 from .contract import (
+    ARTICLE_SCHEMA,
+    AUDIT_SCHEMA,
     CHECK_CHANGES,
+    CHECKED_SCHEMA,
     COMPOSE,
     DRAFT,
     DRAFT_PLAIN_SCHEMA,
@@ -19,8 +22,16 @@ from .contract import (
     EVIDENCE_SCHEMA,
     INITIAL,
     LOCATE,
+    ORGANIZE,
+    OUTLINE_SCHEMA,
     READ,
     READ_SCHEMA,
+    REDUCE,
+    REDUCTION_SCHEMA,
+    REVIEW,
+    SELECT,
+    SURVEY,
+    WRITE,
 )
 
 MAX_PAGES = 96
@@ -74,6 +85,57 @@ class Part:
         return obj
 
 
+_BREAK = re.compile(r"\r?\n+|[。！？!?]+[ \t]*|\.(?=\s|$)")
+
+
+def paragraphs(part: Part) -> list[Part]:
+    """Partition without changing the original string, including indents and line endings."""
+    line = part.line
+    cuts = [m.end() for m in _BREAK.finditer(line.text, part.start, part.end)]
+    start = part.start
+    blocks = []
+    for end in [*cuts, part.end]:
+        if end <= start:
+            continue
+        if not line.text[start:end].strip():
+            if blocks:
+                previous = blocks.pop()
+                blocks.append(Part(part.ref, line, previous.start, end))
+                start = end
+            continue
+        # Keep short formula lines with the prose that introduces them.
+        if end < part.end and end - start < 38 and line.text[end - 1] == "\n":
+            continue
+        blocks.append(Part(part.ref, line, start, end))
+        start = end
+    return blocks or [part]
+
+
+def _wire(
+    parts: list[Part], index: dict[str, Part], slices: dict[str, list[Part]], *, numbered: bool
+) -> list[dict]:
+    output = []
+    for part in parts:
+        obj = part.wire()
+        if part.ref in slices:
+            blocks = slices[part.ref]
+            obj["selected"] = True
+        elif numbered and part.line.role == "assistant" and len(part.text) > 260:
+            blocks = paragraphs(part)
+        else:
+            output.append(obj)
+            continue
+        del obj["text"]
+        labels = {}
+        for block in blocks:
+            key = f"@{len(index) + 1}"
+            index[key] = block
+            labels[key] = block.text
+        obj["passages"] = labels
+        output.append(obj)
+    return output
+
+
 @dataclass(frozen=True, repr=False)
 class Request:
     stage: str
@@ -83,13 +145,16 @@ class Request:
     refs: dict[str, Part] = field(compare=False)
     stored: bool = False
     legacy: bool = False
+    editorial: bool = False
+    passages: dict[str, Part] = field(default_factory=dict, compare=False)
+    pending_review: tuple[Part, ...] = field(default=(), compare=False)
 
     @property
     def key(self) -> str:
         return digest(self.stage, self.payload, self.stored)
 
     def arguments(self) -> dict:
-        instructions, schema = _format(self.stage, self.payload, self.legacy)
+        instructions, schema = _format(self.stage, self.payload, self.legacy, self.editorial)
         return {
             "instructions": instructions,
             "schema": schema,
@@ -98,7 +163,21 @@ class Request:
         }
 
 
-def _format(stage: str, payload: dict, legacy: bool) -> tuple[str, dict]:
+def _format(stage: str, payload: dict, legacy: bool, editorial: bool) -> tuple[str, dict]:
+    if editorial:
+        if "audit" in payload:
+            return REVIEW, AUDIT_SCHEMA
+        if "selection" in payload:
+            return REDUCE, REDUCTION_SCHEMA
+        if "outline" in payload:
+            return ORGANIZE, OUTLINE_SCHEMA
+        if "segment" in payload:
+            return SELECT, EVIDENCE_SCHEMA
+        if stage != "draft":
+            return SURVEY, READ_SCHEMA
+        if payload["must_check"]:
+            return WRITE + CHECK_CHANGES, CHECKED_SCHEMA
+        return WRITE, ARTICLE_SCHEMA
     if "segment" in payload:
         return LOCATE, EVIDENCE_SCHEMA
     if stage != "draft":
@@ -130,7 +209,7 @@ def _size(value: object) -> int:
     return len(encode(encode(value).decode()))
 
 
-def _split(line: Line, index: int, width: int) -> list[Part]:
+def _split(line: Line, index: int, width: int, *, editorial: bool = False) -> list[Part]:
     # Search code point boundaries, then favor paragraph and sentence breaks.
     text = line.text
     result = []
@@ -144,7 +223,10 @@ def _split(line: Line, index: int, width: int) -> list[Part]:
             else:
                 hi = mid - 1
         if lo < len(text):
-            matches = list(_CUT.finditer(text, start + (lo - start) // 2, lo))
+            lower = start + (lo - start) // 2
+            matches = list(_BREAK.finditer(text, lower, lo)) if editorial else []
+            if not matches:
+                matches = list(_CUT.finditer(text, lower, lo))
             if matches:
                 lo = matches[-1].end()
             if text[lo - 1 : lo + 1] == "\r\n":
@@ -209,11 +291,13 @@ class Book:
         *,
         stored: bool = False,
         legacy: bool = False,
+        editorial: bool = True,
     ):
         self.route = route
         self.language = language
         self.stored = stored
         self.legacy = legacy
+        self.editorial = editorial and not legacy
         self.token_budget = DEFAULT_WINDOW - route.max_output_tokens - _MARGIN
         self.cap = min(INPUT_LIMIT, self.token_budget)
         self.parts: dict[str, Part] = {}
@@ -223,13 +307,14 @@ class Book:
             raise GatewayError("unsafe_input")
         if sum(len(line.text) for line in lines) > 800_000:
             raise RequestTooLarge()
-        empty = len(protocol.generation(route, READ if legacy else INITIAL, {}, READ_SCHEMA).data)
+        prompt, schema = _format("read", {}, legacy, self.editorial)
+        empty = len(protocol.generation(route, prompt, {}, schema).data)
         usable = min(self.cap - _ENVELOPE, route.max_input_bytes) - empty - 450
         if usable < 800:
             raise RequestTooLarge()
         width = min(2750, usable // 2)
         for index, line in enumerate(lines, 1):
-            pieces = _split(line, index, width)
+            pieces = _split(line, index, width, editorial=self.editorial)
             if "".join(p.text for p in pieces) != line.text:
                 raise GatewayError("incomplete")
             self.parts.update((p.ref, p) for p in pieces)
@@ -243,14 +328,18 @@ class Book:
         self.sections = {turn: parts[0].line.section for turn, parts in self.by_turn.items()}
         self.pages = self._pages()
 
-    def _request(self, stage: str, payload: dict, parts: list[Part]) -> Request:
-        instructions, schema = _format(stage, payload, self.legacy)
+    def _request(
+        self, stage: str, payload: dict, parts: list[Part], passages: dict[str, Part] | None = None
+    ) -> Request:
+        instructions, schema = _format(stage, payload, self.legacy, self.editorial)
         query = protocol.generation(
             self.route, instructions, payload, schema, stored_exchange=self.stored
         )
         # Conservative UTF-8 upper bound for byte-level tokenizers, including wire formatting.
         upper = len(query.data) + _ENVELOPE
-        if not self.legacy and (stage == "draft" or "segment" in payload):
+        if not self.legacy and (
+            stage == "draft" or "segment" in payload or "selection" in payload or "audit" in payload
+        ):
             if upper > self.token_budget and context_estimate(query.data) > self.token_budget:
                 raise RequestTooLarge()
         elif upper > self.cap:
@@ -263,6 +352,8 @@ class Book:
             {part.ref: part for part in parts},
             self.stored,
             self.legacy,
+            self.editorial,
+            passages or {},
         )
 
     def _pages(self) -> tuple[Request, ...]:
@@ -382,7 +473,9 @@ class Book:
         src = request.payload
         retry = {k: diagnosis[k] for k in ("cause", "field") if k in diagnosis}
         if "core" not in src:
-            return self._request(request.stage, src | {"retry": retry}, list(request.refs.values()))
+            return self._request(
+                request.stage, src | {"retry": retry}, list(request.refs.values()), request.passages
+            )
         selected = [self.index[u["id"]] for u in src["core"] if not units or u["id"] in units]
         background = []
         if units:
@@ -410,7 +503,34 @@ class Book:
             retry=retry,
         )
 
+    def outline(self, key: str, items: list[dict]) -> Request:
+        return self._request("context", {"outline": key, "language": self.language, "items": items}, [])
+
+    def compare(
+        self, key: str, blocks: list[Part], *, locator: str = "", article: dict | None = None
+    ) -> Request:
+        index = {}
+        grid = {}
+        for p in blocks:
+            grid.setdefault(p.ref, []).append(p)
+        sources = [self.parts[ref] for ref in grid]
+        return self._request(
+            "context",
+            {
+                **(
+                    {"selection": key, "locator": locator}
+                    if article is None
+                    else {"audit": key, "article": article}
+                ),
+                "language": self.language,
+                "parts": _wire(sources, index, grid, numbered=True),
+            },
+            sources,
+            index,
+        )
+
     def segment(self, key: str, locator: str, parts: list[Part], amendments: set[str]) -> Request:
+        index = {}
         if len({part.line.section for part in parts}) != 1:
             raise GatewayError("insufficient_evidence")
         return self._request(
@@ -420,9 +540,10 @@ class Book:
                 "language": self.language,
                 "locator": locator,
                 "change_refs": [p.ref for p in parts if p.ref in amendments],
-                "parts": [p.wire() for p in parts],
+                "parts": _wire(parts, index, {}, numbered=self.editorial),
             },
             parts,
+            index,
         )
 
     def halve(self, request: Request) -> list[Request]:
@@ -448,7 +569,15 @@ class Book:
         ]
 
     def synthesis(
-        self, key: str, hint: str, direct: list[Part], context: list[Part], events: list[dict]
+        self,
+        key: str,
+        hint: str,
+        direct: list[Part],
+        context: list[Part],
+        events: list[dict],
+        slices: dict[str, list[Part]] | None = None,
+        *,
+        provisional: bool = False,
     ) -> Request:
         if any(p.line.section != direct[0].line.section for p in (*direct, *context)):
             raise GatewayError("insufficient_evidence")
@@ -462,8 +591,25 @@ class Book:
             "gaps": [],
             "practice_allowed": False,
         }
+        if provisional:
+            payload["provisional"] = True
         if any(p.line.omitted for p in (*direct, *context)):
             payload["explanation_only"] = True
         if direct[0].line.section:
             payload["partial_branch"] = True
+        if self.editorial:
+            index = {}
+            windows = slices or {}
+            if windows:
+                payload["excerpts"] = True
+            numbered = payload | {
+                "direct": _wire(direct, index, windows, numbered=True),
+                "context": _wire(context, index, windows, numbered=True),
+            }
+            if index:
+                try:
+                    return self._request("draft", numbered, [*direct, *context], index)
+                except RequestTooLarge:
+                    if windows:
+                        raise
         return self._request("draft", payload, [*direct, *context])

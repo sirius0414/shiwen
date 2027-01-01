@@ -37,6 +37,29 @@ def unresolved(db: Connection, batch: dict) -> dict | None:
     )
 
 
+def settled_timeouts(db: Connection, batch: dict) -> bool:
+    """Old charges stay unknown. Only a completed, explicitly metered retry settled the work."""
+    receipts = db.execute(
+        """SELECT c.work,c.task_key,c.group_id,a.id,a.state,a.code
+           FROM distill_charges c JOIN gateway_attempts a ON a.task_key=c.task_key
+           WHERE c.batch=? AND a.state<>'unsent'
+             AND (a.state IN ('reserved','uncertain') OR a.metered=0)""",
+        (batch["id"],),
+    )
+    for work, key, group, attempt, state, code in receipts:
+        if (state, code) != ("uncertain", "timeout") or key != identity(batch, work)[1]:
+            return False
+        if not val(
+            db,
+            """SELECT 1 FROM distill_charges c JOIN gateway_attempts a ON a.task_key=c.task_key
+               WHERE c.batch=? AND c.group_id=? AND c.work=? AND c.task_key=?
+               AND a.id>? AND a.metered=1 AND a.state='complete'""",
+            (batch["id"], group, work, identity(batch, work, retry=True)[1], attempt),
+        ):
+            return False
+    return True
+
+
 def can_retry(db: Connection, batch: dict, receipt: dict) -> bool:
     if (
         receipt["prior"]

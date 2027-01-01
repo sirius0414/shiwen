@@ -7,6 +7,37 @@
   padding: clamp(0.9rem, 2vw, 1.3rem);
   font-variant-numeric: tabular-nums;
 }
+.trial-shelf {
+  overflow-wrap: anywhere;
+}
+.trial-shelf h4 {
+  color: var(--accent);
+  margin: 0 0 0.45rem;
+}
+.trial-lesson {
+  border-block-start: 1px solid var(--line);
+}
+.trial-lesson > summary {
+  cursor: pointer;
+  padding-block: 0.9rem;
+  line-height: 1.5;
+  color: var(--emphasis);
+}
+.trial-lesson > summary small {
+  font-weight: 400;
+  margin-inline-start: 0.7rem;
+}
+.trial-lesson > summary::marker {
+  color: var(--accent);
+}
+.trial-lesson > div {
+  padding-block-end: 0.9rem;
+  max-inline-size: 72ch;
+}
+.trial-lesson p {
+  margin-block: 0 0.35rem;
+  line-height: 1.7;
+}
 .trial-comparison {
   border-block-start: 1px solid var(--line);
   margin-block: 0.35rem;

@@ -218,5 +218,166 @@ Never omit a possible limitation to save space. Use overflow=true with empty sel
 otherwise false."""
 )
 
-VERSION = digest("distill-5", LEGACY, INITIAL, COMPOSE, LOCATE, EVIDENCE_SCHEMA)
-SUPPORTED = (LEGACY, VERSION)
+PREVIOUS = digest("distill-5", LEGACY, INITIAL, COMPOSE, LOCATE, EVIDENCE_SCHEMA)
+
+
+class Topic(Result):
+    members: list[str]
+    subject: str
+    form: Literal["concept", "method", "reference"]
+
+
+class Outline(Result):
+    outline: str
+    topics: list[Topic]
+    overflow: bool
+
+
+class Reduction(Result):
+    selection: str
+    keep: list[str]
+    unrelated: list[str]
+    uncertain: list[str]
+    overflow: bool
+
+
+class Audit(Result):
+    audit: str
+    consistent: list[str]
+    limitation: list[str]
+    conflict: list[str]
+    unclear: list[str]
+    overflow: bool
+
+
+class Article(Proposal):
+    status: Literal[
+        "draft", "method", "reference", "transient", "project_only", "missing_context", "conflict"
+    ]
+
+
+class CheckedArticle(Article):
+    checks: list[Check]
+
+
+OUTLINE_SCHEMA = _contract(Outline)
+REDUCTION_SCHEMA = _contract(Reduction)
+AUDIT_SCHEMA = _contract(Audit)
+ARTICLE_SCHEMA = _contract(Article)
+CHECKED_SCHEMA = _contract(CheckedArticle)
+
+SURVEY = (
+    _BOUNDARY
+    + """Echo packet. First identify the central learning question behind the
+exchange. Read to the end. Use one item per coherent subject, grouping related follow-ups,
+steps, examples, comparisons and parts of an explanation. Give continued parts the same stable
+focus. Keep unrelated lessons separate. Cover every core unit, including incomplete fragments.
+units = core ids (u1), refs = part ids (r1.1). Cite a part from each listed unit. Include every
+core unit cited. Background clarifies but cannot originate an item. Keep focus and why concise.
+Route by what the answer teaches:
+reusable = explained concept, mechanism, distinction, evidence with limitations, transferable
+method or useful reference detail. Preserve definitions, reasoning, relationships and corrections
+even when surrounded by equations, examples or implementation. A continued explanation with
+evidence here is reusable even when other pages supply detail. Prefer the principle over commands.
+project_only = a local fact, decision or task with no independent lesson.
+transient = lookup, action, receipt, repetition, context_only or acknowledgment without a lesson.
+missing_context = a specific missing premise prevents interpretation. Name the gap in why.
+Never invent a method. Set copy=false except for a complete eligible self-contained concept
+with all conditions, both refs and no incidental details. Report corrections, new limits,
+disputes and retractions in changes with core source parts, earlier target parts or [] if unknown.
+Ordinary conditions are part of a lesson. If gap is given, resolve only that gap. If retry is
+present fix its error. Use overflow=false unless unable to fit, then true and empty arrays."""
+)
+
+ORGANIZE = (
+    _BOUNDARY
+    + """Echo outline. Group every item id exactly once by the underlying
+question a reader would return to. These short locators describe material already read, never
+evidence. Prefer a single coherent lesson for facets of one concept or stages of one diagnostic
+case. Do not merge unrelated questions, independent scopes or incompatible versions merely because
+they share a tool. Preserve a substantive learning question even in a conversation about a task.
+Use concept for a durable mechanism, distinction or relationship, method for a transferable
+decision process with conditions, reference for a narrow lookup, setting or isolated trick.
+Give a short concrete subject naming the underlying concept or decision. No answers. Echo each
+id in members once, no omissions or additions. Use overflow=false or true and empty topics."""
+)
+
+SELECT = (
+    _BOUNDARY
+    + """Echo segment. Use locator only to find the requested lesson. Inspect
+every part in parts once, including corrections. Return one selection per ref. For relevant parts
+select the fewest passages supporting the central explanation and its limitations. Include
+exceptions, counterevidence, and any relevant change_refs. Skip digressions and repeated examples.
+For numbered passages put the exact passage ids (e.g. @2) in quotes, never the text. For plain
+text use unique contiguous exact quotations. No paraphrase. For different_scope return no quotes.
+Never omit a possible limitation or correction to save space. If the scope or antecedent is
+unclear choose unclear. Return overflow=false or true with empty selections if needed."""
+)
+
+REDUCE = (
+    _BOUNDARY
+    + """Echo selection. Review a set of original passages left after an
+evidence search. Return each passage id (@1 etc.) exactly once. No prose. Keep the essential
+original evidence for the central topic in locator, including all relevant assumptions, exceptions,
+limitations, negations, corrections and contrary findings. A narrow example does not establish
+a general result. Mark unrelated only for other topics, formatting, redundant repetitions and
+incidental examples adding no condition or qualification. Uncertain means the passage might
+affect interpretation and must be retained. Do not resolve an uncertainty by guessing or omit
+an objection to shorten an answer. Use overflow=false unless unable to fit, then true and empty
+arrays."""
+)
+
+REVIEW = (
+    _BOUNDARY
+    + """Echo audit. Check a tentative article against every remaining passage.
+Return every passage id (@1 etc.) exactly once. Use consistent only if the article already respects
+the passage or the passage is unrelated. Use limitation if a missing condition, scope, uncertainty
+or exception changes how the lesson should be used. Use conflict for a contradiction, unclear for
+any unresolved interpretation. The article is not evidence. No prose or new claims.
+Use overflow=false unless unable to fit, then true and empty arrays."""
+)
+
+WRITE = (
+    _BOUNDARY
+    + """Echo candidate. Write one coherent lesson around the central question.
+hint and form are suggestions only. Ground everything in direct and context. Review all relevant
+turns and later changes. Weave related details into the explanation or a worked example.
+Choose status:
+draft = a durable concept explaining how, why, a relationship, or a consequential distinction.
+method = a transferable decision or diagnostic process. Explain what observations imply,
+how to choose the next action, and when it applies. Keep tool-specific detail secondary.
+reference = a useful narrow fact, setting, command detail or local trick too small for a lesson.
+For those three statuses, give a concrete standalone title and question. Start with an answer
+supported by a direct reply, then reasons, conditions, exceptions or steps as needed. Prefer
+2-5 short claims. Keep technical terms, notation, scope and uncertainty. Distinguish findings
+from hypotheses. Prefer simple, supported wording to dropping a concept with a long proof.
+For each claim cite its own evidence. basis is assistant for replies, personal for reported
+experience and both for both. For numbered passages use the parent ref and the exact passage id
+(e.g. {"ref":"r2.1","quote":"@2"}) in evidence. For plain text use a unique literal quote. Multiple distinct
+passages from one ref are allowed. Preserve numbers, units, negations, assumptions and limits
+in the corresponding claim. Never cite a question as an answer. Do not join across gaps.
+With explanation_only use direct reply evidence and omit steps.
+Use transient for one-off actions, project_only for project facts, missing_context with need
+for missing premises, conflict for incompatible claims. For these statuses leave title, question
+and claims empty. Give a brief reason and need=[] unless missing evidence. practice=false.
+If retry is present, correct its error. Prefer a shorter, literal supported answer and omit
+unsupported examples. With provisional=true state only what this evidence alone supports.
+Use overflow=false or true with empty text and arrays."""
+)
+
+VERSION = digest(
+    "distill-6",
+    PREVIOUS,
+    SURVEY,
+    ORGANIZE,
+    SELECT,
+    REDUCE,
+    REVIEW,
+    WRITE,
+    OUTLINE_SCHEMA,
+    REDUCTION_SCHEMA,
+    AUDIT_SCHEMA,
+    ARTICLE_SCHEMA,
+    CHECKED_SCHEMA,
+)
+SUPPORTED = (LEGACY, PREVIOUS, VERSION)

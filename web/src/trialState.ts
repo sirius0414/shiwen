@@ -60,6 +60,7 @@ export type Batch = {
   usage: Usage;
   previous_usage?: Usage | null;
   repeatable?: boolean;
+  organized?: boolean;
 };
 export type Usage = {
   calls: number;
@@ -83,8 +84,11 @@ export type Excerpt = {
   follows?: boolean;
   context_only?: boolean;
 };
+export type Form = "concept" | "method" | "reference";
 export type Decision = {
-  status: "draft" | "record" | "project" | "need" | "conflict";
+  form?: Form;
+  combined?: number;
+  status: "draft" | "reference" | "record" | "project" | "need" | "conflict";
   via: "read" | "copy" | "draft";
   focus: string;
   title?: string;
@@ -172,6 +176,7 @@ export function amounts(batch: Batch) {
     pending: total((g) => Number(g.state === "queued")),
     graded: total((g) => Number(!!g.review)),
     draft: metric("draft"),
+    reference: metric("reference"),
     copy: metric("excerpts"),
     record: metric("record"),
     project: metric("project"),

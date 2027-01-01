@@ -64,6 +64,85 @@ for (const locale of ["zh-CN", "en"]) {
       colorScheme: zh ? "dark" : "light",
       reducedMotion: "reduce",
     });
+    test("reads full lessons and finds secondary notes without making a model request", async ({
+      page,
+      library,
+    }) => {
+      const { batch, group, usage } = sample(library);
+      batch.organized = true;
+      group.totals = { draft: 2, reference: 1 };
+      const lessons = ["concept", "method", "reference"].map((form, i) => ({
+        form,
+        group: group.id,
+        combined: i === 0 ? 2 : 1,
+        title: ["Seasonal variation", "Tracking cloud cover", "Recorder labels"][i],
+        question: "How do observations change?",
+        claims: [
+          {
+            kind: "answer",
+            text: ["Sunlight changes across the year.", "Record observations daily.", "The dial is amber."][
+              i
+            ],
+          },
+        ],
+      }));
+      library.handlers.set("/distillation/shelf", (route) => {
+        expect(route.request().postDataJSON()).toEqual({ batch: batch.id, window: 1 });
+        return route.fulfill({ json: lessons });
+      });
+      library.data["/distillation/group"] = {
+        decisions: ["intact"],
+        parts: [],
+        old: [],
+        protected: [],
+        usage,
+        pages: [],
+        approvals: {},
+        report: {
+          changes: [],
+          diagnostics: [],
+          issues: [],
+          items: lessons.map((l) => ({
+            ...l,
+            status: l.form === "reference" ? "reference" : "draft",
+            via: "draft",
+            focus: l.title,
+            refs: [],
+            need: [],
+            reason: "Fixture",
+            claims: l.claims.map((c) => ({ ...c, evidence: [], basis: "assistant" })),
+          })),
+        },
+      };
+      await openPage(page, "/#settings/distillation");
+      const shelf = page.getByRole("region", { name: zh ? "本批提炼结果" : "Reading list" });
+      await expect(shelf.getByText("Seasonal variation")).toBeVisible();
+      await expect(shelf.getByText("Tracking cloud cover")).toBeVisible();
+      await expect(shelf.getByText("Recorder labels")).toBeHidden();
+      const search = shelf.getByRole("searchbox");
+      await search.fill("Amber");
+      await expect(shelf.getByText("Recorder labels")).toBeVisible();
+      await expect(shelf.getByText("Seasonal variation")).toHaveCount(0);
+      await search.fill("");
+      await shelf.locator("summary").filter({ hasText: "Seasonal variation" }).press("Enter");
+      await expect(shelf.getByText("Sunlight changes across the year.")).toBeVisible();
+      await expect(
+        shelf.getByText(zh ? "由 2 个相关问题整理" : "Grouped from 2 related items"),
+      ).toBeVisible();
+      await checkPage(page);
+      const audit = await new AxeBuilder({ page })
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+        .analyze();
+      expect(audit.violations.map((v) => v.id)).toEqual([]);
+      await shelf.getByRole("button").press("Enter");
+      await expect(page.getByRole("dialog")).toContainText("The dial is amber.");
+      await page.keyboard.press("Escape");
+      await expect(shelf.getByRole("button")).toBeFocused();
+      expect(library.requests.filter((r) => r.key.startsWith("/distillation/")).map((r) => r.key)).toEqual([
+        "/distillation/shelf",
+        "/distillation/group",
+      ]);
+    });
     test("prepares an identical sample without approving model requests", async ({ page, library }) => {
       const { batch, group, usage } = sample(library);
       library.handlers.set("/distillation/repeat", (route) => {

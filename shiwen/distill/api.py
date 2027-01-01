@@ -36,6 +36,10 @@ class Batch(Input):
     batch: Key
 
 
+class Shelf(Batch):
+    window: int = Field(ge=1)
+
+
 class Group(Batch):
     group: Key
 
@@ -184,14 +188,12 @@ def repeat_sample(request: Request, data: Repeat):
         return _view(request, db, repeat.prepare(db, batch, route, env.clock()))
 
 
-@router.post("/group")
-def group(request: Request, data: Group):
-    env = _service(request, write=True)
+def _inspection_route(request: Request, data: Batch, env):
     _expire(request, env)
     with auth.session(request) as db:
         batch = session.current(db, data.batch)
     try:
-        route = _route(env, batch["policy"])
+        return _route(env, batch["policy"])
     except Problem as exc:
         if exc.code != "credential" or not env.gateway.credentials:
             raise
@@ -200,7 +202,22 @@ def group(request: Request, data: Group):
         with auth.session(request) as db:
             if not selected or not reconnect.offer(db, request, env, selected, batch["policy"]):
                 raise
-            route = connections.load(db, selected)[0]
+            return connections.load(db, selected)[0]
+
+
+@router.post("/shelf")
+def shelf(request: Request, data: Shelf):
+    env = _service(request, write=True)
+    route = _inspection_route(request, data, env)
+    with auth.session(request) as db:
+        batch = session.current(db, data.batch)
+        return session.shelf(db, batch, route, data.window)
+
+
+@router.post("/group")
+def group(request: Request, data: Group):
+    env = _service(request, write=True)
+    route = _inspection_route(request, data, env)
     with auth.session(request) as db:
         batch = session.current(db, data.batch)
         member = session.member(db, batch, data.group)

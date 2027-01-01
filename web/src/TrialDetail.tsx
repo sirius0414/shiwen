@@ -63,7 +63,10 @@ function DecisionView({ item, detail }: { item: Decision; detail: Detail }) {
   return (
     <section className="trial-card stack tight">
       <div className="row wrap">
-        <span className="chip">{t(`trialRoute_${item.status}`)}</span>
+        <span className="chip">
+          {item.form ? t(`trialForm_${item.form}`) : t(`trialRoute_${item.status}`)}
+        </span>
+        {item.combined && item.combined > 1 && <small>{t("trialCombined", { count: item.combined })}</small>}
         {item.via !== "read" && <small>{t(item.via === "copy" ? "trialDirect" : "trialSynth")}</small>}
         {!!item.matches?.length && <small>{t("trialSame")}</small>}
       </div>

@@ -31,7 +31,7 @@ def current(db: Connection, identity: str | None = None) -> dict | None:
 
 def expire(db: Connection, now: int):
     db.execute(
-        "DELETE FROM distill_batches WHERE created<=? OR protocol NOT IN (?,?)",
+        f"DELETE FROM distill_batches WHERE created<=? OR protocol NOT IN ({','.join('?' for _ in SUPPORTED)})",
         (now - LIFETIME, *SUPPORTED),
     )
     db.execute(
@@ -242,6 +242,18 @@ def skip_unconfirmed(db: Connection, batch: dict, identity: str):
     _complete(db, batch)
 
 
+def may_compare(db: Connection, batch: dict, manifest: dict, billed: dict) -> bool:
+    """Allow another explicit baseline on a protocol upgrade, never an unconfirmed delivery."""
+    upgrade = batch["protocol"] in SUPPORTED and batch["protocol"] != VERSION
+    return bool(
+        batch["state"] == "complete"
+        and not batch["flight"]
+        and manifest["mode"] == "sample"
+        and (upgrade or "previous" not in manifest)
+        and (not billed["uncertain"] or (upgrade and delivery.settled_timeouts(db, batch)))
+    )
+
+
 def summary(db: Connection, batch: dict) -> dict:
     public = (
         "id",
@@ -314,11 +326,10 @@ def summary(db: Connection, batch: dict) -> dict:
         "held": manifest["held"],
         "usage": billed,
         "previous_usage": usage(db, previous) if previous else None,
+        "organized": batch["protocol"] == VERSION,
         "repeatable": bool(
-            batch["state"] == "complete"
-            and not billed["uncertain"]
-            and not previous
-            and manifest["mode"] == "sample"
+            may_compare(db, batch, manifest, billed)
+            and 1 <= len(items) <= sampling.MAX_GROUPS
             and len(items) == len(manifest["coverage"])
             and all(
                 g["state"] in ("done", "held") and not g["totals"].get("unconfirmed") for g in items
@@ -402,6 +413,7 @@ def details(db: Connection, batch: dict, group: dict, route: Route) -> dict:
             batch["language"],
             stored=book.stored,
             legacy=earlier["protocol"] == LEGACY,
+            editorial=earlier["protocol"] == VERSION,
         )
         info["previous"] = {
             "parts": _parts(old_book) if old_book.parts != book.parts else None,
@@ -450,7 +462,7 @@ def details(db: Connection, batch: dict, group: dict, route: Route) -> dict:
                         }
                     ],
                 )
-            if item["status"] == "draft":
+            if item["status"] in ("draft", "reference"):
                 answer = "\n".join(
                     claim["text"] for claim in item["claims"] if claim["kind"] == "answer"
                 )
@@ -471,6 +483,49 @@ def details(db: Connection, batch: dict, group: dict, route: Route) -> dict:
     elif group["state"] == "held":
         info["report"] = {"items": [], "changes": [], "issues": ["duplicate"]}
     return info
+
+
+def shelf(db: Connection, batch: dict, route: Route, window: int) -> list[dict]:
+    """Rebuild a local reading list from validated decisions, never raw cached responses."""
+    if batch["state"] != "complete" or batch["protocol"] != VERSION:
+        raise Problem("trial_busy", 409)
+    manifest = json.loads(batch["skipped"])
+    if not 1 <= window <= len(manifest["endpoints"]):
+        raise Problem("stale_preview", 409)
+    out = []
+    for group in groups(db, batch):
+        if _window(manifest, group["position"])["index"] != window:
+            continue
+        totals = json.loads(group["totals"])
+        if group["state"] not in ("done", "held") or not (
+            totals.get("draft") or totals.get("reference")
+        ):
+            continue
+        _, book = book_for(db, batch, group, route)
+        result = advance(book, cached(db, group["stamp"]))
+        if not isinstance(result, Report) or result.totals != totals:
+            raise Problem("stale_version", 409)
+        for item in result.items:
+            if item["status"] not in ("draft", "reference"):
+                continue
+            if item["via"] == "copy":
+                question, answer = [book.parts[r].text for r in item["refs"]]
+                title = question
+                claims = [{"kind": "answer", "text": answer}]
+            else:
+                title, question = item["title"], item["question"]
+                claims = [{"kind": c["kind"], "text": c["text"]} for c in item["claims"]]
+            out.append(
+                {
+                    "group": group["id"],
+                    "title": title,
+                    "question": question,
+                    "form": item.get("form", "concept"),
+                    "claims": claims,
+                    "combined": item.get("combined", 1),
+                }
+            )
+    return out
 
 
 def _status(db: Connection, group: dict, report: Report):
@@ -559,6 +614,7 @@ def claim(db: Connection, batch: dict, route: Route, now: int) -> Pending | None
             policy=material_policy(db, batch),
             language=batch["language"],
             stored=book.stored,
+            protocol=batch["protocol"],
         ).stamp
     work = digest(stamp, step.key)
     task, key = delivery.identity(batch, work)

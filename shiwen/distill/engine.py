@@ -10,7 +10,7 @@ from typing import Any
 from ..gateway import GatewayError, RequestTooLarge
 from ..knowledge.policy import CONDITION, CORRECTION, EXCEPTION
 from ..knowledge.quantities import negated
-from . import evidence, recovery
+from . import evidence, organization, recovery
 from .packets import Book, Part, Request
 from .validation import can_quote, project_lookup
 
@@ -170,6 +170,9 @@ def _draft(
     if not turns:
         raise GatewayError("insufficient_evidence")
     direct = [p for p in book.parts.values() if p.line.turn in turns]
+    focus = item["focus"]
+    if "form" in item:
+        focus = f"{item['form']} · {focus}"
     cited = set(item["refs"])
     # Resolve dependent questions against their original, contiguous chain.
     # If that evidence cannot fit, the candidate stays unresolved.
@@ -194,7 +197,7 @@ def _draft(
         cited.update(e["target"])
     context = [p for p in book.parts.values() if p.ref in cited and p.line.turn not in turns]
     try:
-        return book.synthesis(f"c{number}", item["focus"], direct, context, must)
+        return book.synthesis(f"c{number}", focus, direct, context, must)
     except RequestTooLarge:
         # All pages have been read. Retain source questions, the cited fragments,
         # continued conditions and every event, or leave the candidate unresolved.
@@ -205,13 +208,13 @@ def _draft(
         ]
         if len(essential) != len(direct):
             try:
-                return book.synthesis(f"c{number}", item["focus"], essential, context, must)
+                return book.synthesis(f"c{number}", focus, essential, context, must)
             except RequestTooLarge:
                 pass
         if book.legacy:
             raise
         return evidence.narrow(
-            book, f"c{number}", item["focus"], direct, context, must, results, log, _qualification
+            book, f"c{number}", focus, direct, context, must, results, log, _qualification
         )
 
 
@@ -289,7 +292,12 @@ def _advance(book: Book, results: dict[str, dict]) -> Request | Report:
             items.append(gap)
     counts = Counter(u for item in items for u in item["units"])
     decisions = list(_reconcile(book, items, events))
-    if not book.legacy:
+    if book.editorial and not unread:
+        organized = organization.organize(book, decisions, results, diagnostics)
+        if isinstance(organized, Request):
+            return organized
+        decisions = organized
+    elif not book.legacy:
         decisions = evidence.consolidate(book, decisions)
     unique = []
     for event in events:
@@ -335,7 +343,7 @@ def _advance(book: Book, results: dict[str, dict]) -> Request | Report:
             )
             out.append(_decision(item, status="need", issue=error.code))
             continue
-        if "segment" in req.payload:
+        if "segment" in req.payload or "selection" in req.payload:
             return req
         result = recovery.resolve(book, req, results, diagnostics)
         if isinstance(result, Request):
@@ -347,5 +355,16 @@ def _advance(book: Book, results: dict[str, dict]) -> Request | Report:
                 _decision(item, status="need", issue=result.get("diagnosis", {}).get("cause", issue))
             )
         else:
+            if req.pending_review and result["status"] in ("draft", "reference"):
+                verdict = evidence.audit(book, req, result, results, diagnostics)
+                if isinstance(verdict, Request):
+                    return verdict
+                if verdict:
+                    issues.append(verdict)
+                    status = "conflict" if verdict == "conflict" else "need"
+                    out.append(_decision(item, status=status, issue=verdict))
+                    continue
+            if book.editorial:
+                result = organization.format_lesson(item, result)
             out.append(_decision(item, via="draft", **result))
     return Report(out, unique, issues, diagnostics)

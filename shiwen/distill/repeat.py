@@ -18,13 +18,9 @@ def prepare(db: Connection, batch: dict, route: Route, now: int) -> dict:
     manifest = json.loads(batch["skipped"])
     groups = session.groups(db, batch)
     if (
-        batch["state"] != "complete"
-        or batch["flight"]
-        or manifest["mode"] != "sample"
-        or "previous" in manifest
+        not session.may_compare(db, batch, manifest, session.usage(db, batch))
         or not 1 <= len(groups) <= sampling.MAX_GROUPS
         or len(groups) != len(manifest["coverage"])
-        or session.usage(db, batch)["uncertain"]
     ):
         raise Problem("trial_busy", 409)
     origin = session.material_policy(db, batch)
@@ -34,7 +30,11 @@ def prepare(db: Connection, batch: dict, route: Route, now: int) -> dict:
     )
     entries = []
     for position, old in enumerate(groups, 1):
-        if old["position"] != position or old["state"] not in ("done", "held"):
+        if (
+            old["position"] != position
+            or old["state"] not in ("done", "held")
+            or json.loads(old["totals"]).get("unconfirmed")
+        ):
             raise Problem("stale_version", 409)
         original, prior = session.book_for(db, batch, old, route)
         report = advance(prior, session.cached(db, old["stamp"]))

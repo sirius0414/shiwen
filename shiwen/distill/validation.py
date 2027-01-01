@@ -12,7 +12,7 @@ from ..knowledge.policy import dependent_clause, unanswered
 from ..knowledge.quantities import negated, quantities
 from ..knowledge.text import classify
 from ..privacy import contains_mask, safe_for_model
-from .contract import Draft, Evidence, Item, Reading
+from .contract import Audit, CheckedArticle, Draft, Evidence, Item, Outline, Reading, Reduction
 from .packets import Part, Request
 
 
@@ -350,6 +350,65 @@ def _meaning(text: str, quotes: list[str], sentences: list[str]) -> None:
             )
 
 
+def _locate(req: Request, part: Part, quote: str) -> tuple[int, int]:
+    """A selector is local to this request. It cannot address unseen text or another ref."""
+    if not req.passages:
+        return locate(part, quote)
+    options = [p for p in req.passages.values() if p.ref == part.ref]
+    if not options:
+        return locate(part, quote)
+    if quote.strip().startswith("@") and re.fullmatch(r"@[0-9]+", quote.strip()):
+        block = req.passages.get(quote.strip())
+        _check(block is not None and block.ref == part.ref, cause="invalid_reference", field="quote")
+        return block.start, block.end
+    # A provider can still return a verbatim quotation. Accept it only inside a
+    # visible interval. A window never licenses text in the gap between passages.
+    start, end = locate(part, quote)
+    cursor = start
+    for block in options:
+        if block.start <= cursor < block.end:
+            cursor = block.end
+    _check(cursor >= end, "unsupported_claim", "missing_quote", "quote")
+    return start, end
+
+
+def _outline(req: Request, obj: Outline) -> dict:
+    _check(obj.outline == req.payload["outline"], cause="wrong_packet", field="outline")
+    if obj.overflow:
+        return {"overflow": True}
+    pool = {it["id"] for it in req.payload["items"]}
+    for topic in obj.topics:
+        members = _ids(topic.members, pool, field="members")
+        pool.difference_update(members)
+        _prose(req, topic.subject, 160, field="subject")
+        _check(not contains_mask(topic.subject), field="subject")
+    _check(not pool, "incomplete", "missing_units", "members")
+    return obj.model_dump()
+
+
+def _reduce(req: Request, obj: Reduction) -> dict:
+    _check(obj.selection == req.payload["selection"], cause="wrong_packet", field="selection")
+    if obj.overflow:
+        return {"overflow": True}
+    values = obj.keep + obj.unrelated + obj.uncertain
+    assigned = _ids(values, set(req.passages), field="passages")
+    _check(assigned == set(req.passages), "incomplete", "missing_units", "passages")
+    return {"omit": obj.unrelated}
+
+
+def _audit(req: Request, obj: Audit) -> dict:
+    _check(obj.audit == req.payload["audit"], cause="wrong_packet", field="audit")
+    if obj.overflow:
+        return {"overflow": True}
+    values = obj.consistent + obj.limitation + obj.conflict + obj.unclear
+    assigned = _ids(values, set(req.passages), field="passages")
+    _check(assigned == set(req.passages), "incomplete", "missing_units", "passages")
+    return {
+        "accepted": not (obj.limitation or obj.conflict or obj.unclear),
+        "conflict": bool(obj.conflict),
+    }
+
+
 def _segment(req: Request, obj: Evidence) -> dict:
     _check(req.payload["segment"] == obj.segment, cause="wrong_packet", field="segment")
     if obj.overflow:
@@ -370,7 +429,7 @@ def _segment(req: Request, obj: Evidence) -> dict:
         spans = []
         for quote in item.quotes:
             _prose(req, quote, 1000, field="quotes")
-            start, end = locate(part, quote)
+            start, end = _locate(req, part, quote)
             spans.append([start, end])
         marked[part.ref] = {"relation": item.relation, "spans": spans}
     return {"marked": marked}
@@ -390,23 +449,29 @@ def _claim(
         )
     _check(1 <= len(claim.evidence) <= 10, field="evidence")
     roles = set()
-    quotes, sentences = [], []
+    excerpts = []
     cited = set()
+    spans = set()
     for index, (saved, e) in enumerate(zip(item["evidence"], claim.evidence, strict=True), 1):
         ref = e.ref.strip()
         _check(
-            ref in refs and ref not in cited, cause="invalid_reference", field=f"evidence.{index}.ref"
+            ref in refs and (req.editorial or ref not in cited),
+            cause="invalid_reference",
+            field=f"evidence.{index}.ref",
         )
         part = req.refs[ref]
         _prose(req, e.quote, 640, field=f"evidence.{index}.quote")
         try:
-            start, end = locate(part, e.quote)
+            start, end = _locate(req, part, e.quote)
+            _check(
+                (ref, start, end) not in spans, cause="invalid_reference", field=f"evidence.{index}.ref"
+            )
+            spans.add((ref, start, end))
         except Rejection as exc:
             exc.field = f"evidence.{index}.quote"
             raise
         roles.add(part.line.role)
-        quotes.append(part.line.text[start:end])
-        sentences.append(_sentence(part.line.text, start, end))
+        excerpts.append(Part(ref, part.line, start, end))
         cited.add(ref)
         saved.pop("quote")
         saved.update(
@@ -421,8 +486,26 @@ def _claim(
         "wrong_basis",
         "basis",
     )
-    _meaning(claim.text, quotes, sentences)
-    if partial and claim.kind == "answer" and direct & cited:
+    if req.editorial:
+        # Verify both halves of a split sentence together only when their source
+        # offsets touch exactly. Keep the individual citations for navigation.
+        joined = []
+        for piece in sorted(excerpts, key=lambda p: (p.line.mid, p.start, p.end)):
+            if (
+                joined
+                and piece.line == joined[-1].line
+                and piece.start == joined[-1].end
+                and not piece.line.omitted
+            ):
+                piece = Part(piece.ref, piece.line, joined.pop().start, piece.end)
+            joined.append(piece)
+        excerpts = joined
+    _meaning(
+        claim.text,
+        [p.text for p in excerpts],
+        [_sentence(p.line.text, p.start, p.end) for p in excerpts],
+    )
+    if (partial or req.editorial) and claim.kind == "answer" and direct & cited:
         _check(
             any(req.refs[r].line.role == "assistant" for r in direct & cited),
             "unsupported_claim",
@@ -432,7 +515,7 @@ def _claim(
     return cited
 
 
-def _write(req: Request, obj: Draft) -> dict:
+def _write(req: Request, obj: Draft | CheckedArticle) -> dict:
     src = req.payload
     _check(obj.candidate.strip() == src["candidate"], cause="wrong_packet", field="candidate")
     if obj.overflow:
@@ -446,6 +529,7 @@ def _write(req: Request, obj: Draft) -> dict:
         "missing_change",
         "checks",
     )
+    published = obj.status in ("draft", "method", "reference")
     applied = []
     for check in obj.checks:
         event = events[check.id]
@@ -454,7 +538,7 @@ def _write(req: Request, obj: Draft) -> dict:
             set(event["source"]) <= cited and direct & cited, "incomplete", "missing_change", "checks"
         )
         if check.result == "unresolved":
-            _check(obj.status != "draft", "unsupported_claim", "missing_change", "checks")
+            _check(not published, "unsupported_claim", "missing_change", "checks")
         if check.result == "applied":
             applied.append(event)
     _prose(req, obj.reason, 480, field="reason")
@@ -462,7 +546,7 @@ def _write(req: Request, obj: Draft) -> dict:
     for gap in obj.need:
         _prose(req, gap, 320, field="need")
     _check(not obj.practice or (src["practice_allowed"] and obj.status == "draft"))
-    if obj.status != "draft":
+    if not published:
         _check(not (obj.claims or obj.title or obj.question))
         return obj.model_dump() | {"status": _ROUTES.get(obj.status, obj.status)}
     _check(not obj.need and not src["gaps"] and 1 <= len(obj.claims) <= 12)
@@ -497,17 +581,28 @@ def _write(req: Request, obj: Draft) -> dict:
     _check(
         all(set(e["source"]) & used for e in applied), "unsupported_claim", "missing_change", "checks"
     )
+    if req.editorial:
+        form = "concept" if obj.status == "draft" else obj.status
+        if form == "method" and len(obj.claims) == 1 and obj.claims[0].kind == "answer":
+            form = "reference"
+        output.update(form=form, status="reference" if form == "reference" else "draft")
     return output
 
 
 def validate(req: Request, value: dict, *, partial: bool = False) -> dict:
     try:
+        if "audit" in req.payload:
+            return _audit(req, Audit.model_validate(value))
+        if "selection" in req.payload:
+            return _reduce(req, Reduction.model_validate(value))
+        if "outline" in req.payload:
+            return _outline(req, Outline.model_validate(value))
         if "segment" in req.payload:
             return _segment(req, Evidence.model_validate(value))
         if req.stage == "draft":
             if not req.payload["must_check"]:
                 value = {"checks": [], **value}
-            return _write(req, Draft.model_validate(value))
+            return _write(req, (CheckedArticle if req.editorial else Draft).model_validate(value))
         return _read(req, Reading.model_validate(value), partial=partial)
     except (ValidationError, KeyError, ValueError, TypeError, ArithmeticError, RecursionError):
         raise Rejection("invalid_output", "invalid_field", "response") from None

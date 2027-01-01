@@ -8,7 +8,11 @@ from .packets import Book, Request
 
 def position(req: Request) -> str:
     payload = req.payload
-    return payload.get("packet") or payload.get("segment") or payload["candidate"]
+    return next(
+        payload[k]
+        for k in ("packet", "segment", "selection", "outline", "audit", "candidate")
+        if k in payload
+    )
 
 
 def resolve(book: Book, req: Request, results: dict, log: list[dict]) -> Request | dict:

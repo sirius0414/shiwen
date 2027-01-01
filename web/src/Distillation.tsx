@@ -18,6 +18,7 @@ import { useLocale } from "./i18n";
 import type { Models } from "./models";
 import { TrialDetail } from "./TrialDetail";
 import { TrialReconnect } from "./TrialReconnect";
+import { TrialShelf } from "./TrialShelf";
 import { Alert, Dialog, Result } from "./ui";
 import "./styles/distillation.css";
 
@@ -257,6 +258,7 @@ function Stats({ batch, route }: { batch: Batch; route: Recipient }) {
                 conflict: total.conflict,
               })}
             </small>
+            {!!total.reference && <small>{t("trialReferenceCount", { count: total.reference })}</small>}
             {!!total.graded && (
               <small>
                 {ratings
@@ -619,6 +621,9 @@ function Trial({
   const active = !!runner || flight || batch.busy || stopping;
   return (
     <>
+      {batch.organized && batch.state === "complete" && (
+        <TrialShelf key={batch.id + "-" + shown} batch={batch} window={shown} inspect={show} />
+      )}
       <Stats batch={batch} route={route} />
       {batch.state === "preview" && (
         <small>

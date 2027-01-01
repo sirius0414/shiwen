@@ -246,6 +246,7 @@ def prepare(
         include_restored=include_restored,
         stored=snapshot.stored,
         legacy=protocol == LEGACY,
+        editorial=protocol == VERSION,
     )
     if not book:
         reason = next(
